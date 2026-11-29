@@ -45,6 +45,15 @@
       </section>
 
       <section id="appScreen" class="screen hidden">
+        <section id="partyQuiz" class="panel" hidden>
+          <h1>Guess the song</h1>
+          <form>
+            <label>Artist <input name="artist" maxlength="120" autocomplete="off"><output></output></label>
+            <label>Title <input name="title" maxlength="120" autocomplete="off"><output></output></label>
+            <button type="submit">Submit guess</button>
+          </form>
+          <p role="status"></p>
+        </section>
         <nav id="companionViews" aria-label="Companion views" hidden></nav>
         <div id="hostRecoveryNotice" class="host-recovery hidden" role="status">Game disconnected. Reconnecting…</div>
         <section id="radioPanel" hidden>
@@ -590,6 +599,6 @@
       </div>
     </div>
     <div id="appVersion" class="app-version">v20261026-native-inputs-party</div>
-    <script src="/app.js?v=20261123-mic-threshold" type="module"></script>
+    <script src="/app.js?v=party-quiz" type="module"></script>
   </body>
 </html>

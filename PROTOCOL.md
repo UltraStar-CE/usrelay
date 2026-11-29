@@ -82,6 +82,33 @@ The native game remains responsible for pitch, scoring and timing.
 
 ## Scope of follow-up integrations
 
+### Private Party quizzes
+
+The host opens a quiz by sending `party.quiz.state` with a unique, opaque
+`quizId`, `phase: "open"`, `fields` (artist, title, or both), eligible
+stable `eligiblePlayerIds`, and `remainingMs` (1-60000). The host sends open
+before publishing any clue media or metadata. Later open packets can shorten
+the deadline. A resume or replay cannot extend it. Phones receive only their
+own eligibility and locked fields, with no answers until the host reveals.
+
+An eligible phone may submit `party.quiz.guess` with `quizId`, `requestId`,
+and `fields` containing one or both unlocked answer strings. The relay
+supplies the authenticated `playerId` and monotonic `elapsedMs` within the
+60-second window. It ignores handset identity and time fields. The host
+judges the answer and replies privately with `party.quiz.result`,
+`quizId`, `requestId`, `targetPlayerId`, and `lockedFields` (possibly
+empty). Locks survive a resume under the same stable identity. Reusing a
+request ID cannot award points twice.
+
+The host can send `phase: "closed"` to stop new guesses while accepting
+results for submissions already forwarded. It sends `phase: "reveal"` with
+an `answer` containing artist and title for public display, or
+`phase: "clear"` to remove a revealed or void quiz. It clears before opening
+the next quiz. While a quiz is open or closed, the relay drops song metadata
+and denies media requests in that room. Existing catalog data downloaded
+before opening is outside this boundary. The host still owns playback,
+scoring, and on-screen redaction.
+
 Queue-provider adapters translate into these semantic commands and must retain
 catalog/performance identity. They belong in usrelay, not a new HTTP server in
 USCE. Browser-only singing needs a shared parser/scoring engine or an explicitly

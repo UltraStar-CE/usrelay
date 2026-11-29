@@ -57,6 +57,15 @@
       </section>
 
       <section id="appScreen" class="app-screen hidden">
+        <section id="partyQuiz" hidden>
+          <h1>Guess the song</h1>
+          <form>
+            <label>Artist <input name="artist" maxlength="120" autocomplete="off"><output></output></label>
+            <label>Title <input name="title" maxlength="120" autocomplete="off"><output></output></label>
+            <button type="submit">Submit guess</button>
+          </form>
+          <p role="status"></p>
+        </section>
         <nav id="companionViews" aria-label="Companion views" hidden></nav>
         <section id="partySeats" class="panel" hidden>
           <h2>Join a game team</h2>
@@ -182,6 +191,6 @@
       <input id="previewSlider" class="preview-slider" type="range" min="0" max="0" value="0" step="1" aria-label="Preview position">
     </div>
     <audio id="previewAudio" preload="none"></audio>
-    <script src="/catalog/catalog.js" type="module"></script>
+    <script src="/catalog/catalog.js?v=party-quiz" type="module"></script>
   </body>
 </html>
