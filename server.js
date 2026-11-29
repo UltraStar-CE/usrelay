@@ -725,6 +725,7 @@ function removeRoom(room, reason) {
 
 function markHostDisconnected(room, reason = 'disconnect') {
   if (!room || !roomsById.has(room.roomId)) return;
+  interruptQuiz(room);
   if (!room.host || room.host.closed) {
     room.hostDisconnectedAtMs ||= Date.now();
     scheduleHostDisconnectExpiry(room);

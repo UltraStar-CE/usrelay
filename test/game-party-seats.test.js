@@ -4,13 +4,13 @@ import {spawn} from 'node:child_process';
 import {once} from 'node:events';
 import net from 'node:net';
 
-async function startRelay(t) {
+async function startRelay(t, env = {}) {
   const reservation = net.createServer().listen(0, '127.0.0.1');
   await once(reservation, 'listening');
   const {port} = reservation.address();
   await new Promise(resolve => reservation.close(resolve));
   const server = spawn(process.execPath, ['server.js'], {
-    env:{...process.env, USDX_BIND:'127.0.0.1', USDX_PORT:String(port)},
+    env:{...process.env, ...env, USDX_BIND:'127.0.0.1', USDX_PORT:String(port)},
     stdio:['ignore','pipe','pipe']
   });
   t.after(() => server.kill());
@@ -318,17 +318,17 @@ test('phone drafts respect organizer authority, roles, stable teams and native R
   host.send({type:'party.formation.close',lobbyId,requestId:'close'});
   await alice.read('party.formation.state',m=>m.status==='closed');
 });
-for (const replaceLiveHost of [false, true]) {
-  test(`interrupted quiz stays sealed until the resumed host clears it (takeover = ${replaceLiveHost})`, {timeout:10000}, async t => {
-    const {open, createRoom, phone} = await startRelay(t);
+for (const interruption of ['closed', 'takeover', 'heartbeat']) {
+  test(`interrupted quiz stays sealed until the resumed host clears it (${interruption})`, {timeout:10000}, async t => {
+    const {open, createRoom, phone} = await startRelay(t, interruption === 'heartbeat' ? {USDX_HOST_HEARTBEAT_TIMEOUT_MS:'1000'} : {});
     const {host, room} = await createRoom();
     const {client, identity} = await phone(room, 'Singer', 1);
     const question = {type:'party.quiz.state', phase:'open', fields:['title'],
       eligiblePlayerIds:[identity.playerId], remainingMs:60000};
     host.send({...question, quizId:'original'});
     await client.read('party.quiz.state', m => m.phase === 'open');
-    if (!replaceLiveHost) {
-      host.socket.close();
+    if (interruption !== 'takeover') {
+      if (interruption === 'closed') host.socket.close();
       await client.read('party.quiz.state', m => m.phase === 'closed');
     }
     const resumed = await open('host');
