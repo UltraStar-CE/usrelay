@@ -174,3 +174,18 @@ test('desktop microphone handoffs validate and move slots in one room transactio
   assert.equal((await assign('reserved-for-reconnect', [move(a, 0, 4)])).reason, 'slot_unavailable');
   assert.equal((await assign('restore', [move(a, 0, 3)])).accepted, true);
 });
+test('backing choir cues reach only the designated participant in the same room', {timeout:10000}, async t => {
+  const {createRoom, phone} = await startRelay(t);
+  const {host, room} = await createRoom();
+  const {host: otherHost} = await createRoom();
+  const {client: waiting, identity} = await phone(room, 'Waiting');
+  const {client: singing} = await phone(room, 'Lead');
+  const cue = {type:'party.cue', songSeq:2, targetPlayerId:identity.playerId, phase:'sing'};
+  otherHost.send({...cue, text:'Wrong room'});
+  singing.send({...cue, text:'Wrong sender'});
+  host.send({...cue, text:'Sing the chorus'});
+  assert.equal((await waiting.read('party.cue')).text, 'Sing the chorus');
+  host.send({type:'party.seats', revision:4, seats:[]});
+  await singing.read('party.seats', message => message.revision === 4);
+  assert.equal(singing.messages.some(message => message.type === 'party.cue'), false);
+});

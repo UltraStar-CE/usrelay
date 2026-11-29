@@ -14,6 +14,13 @@ export function createPartySeats({panel, identity, send}) {
   const mic = panel.querySelector('input');
   const button = panel.querySelector('button');
   const status = panel.querySelector('[role=status]');
+  const choir = panel.querySelector('[data-choir-opt-in]');
+  const cue = panel.ownerDocument?.getElementById('partyChoirCue');
+  let songSeq = 0;
+  function clearCue() {
+    if (cue) { cue.hidden = true; cue.textContent = ''; }
+  }
+  choir?.addEventListener('change', clearCue);
   let roster;
   let pending;
   let timeout;
@@ -72,6 +79,26 @@ export function createPartySeats({panel, identity, send}) {
 
   return {
     handle(message) {
+      if (message.type === 'song.started' || message.type === 'song.resumed') {
+        songSeq = message.songSeq;
+        clearCue();
+      } else if (['song.paused', 'song.ended', 'audio.stop'].includes(message.type) ||
+                 (message.type === 'game.state' && message.state !== 'singing')) {
+        songSeq = 0;
+        clearCue();
+      } else if (message.type === 'game.state' && message.state === 'singing') {
+        songSeq = message.songSeq;
+      }
+      if (message.type === 'party.cue') {
+        if (message.songSeq === songSeq && songSeq > 0 && choir?.checked && cue) {
+          if (message.phase === 'clear') clearCue();
+          else if (message.phase === 'ready' || message.phase === 'sing') {
+            cue.textContent = message.text;
+            cue.hidden = false;
+          }
+        }
+        return true;
+      }
       if (message.type === 'party.seats') {
         roster = message;
         if (!roster.seats.length) {
@@ -93,6 +120,8 @@ export function createPartySeats({panel, identity, send}) {
       return false;
     },
     reset() {
+      songSeq = 0;
+      clearCue();
       finishRequest();
       roster = null;
       mic.checked = false;
