@@ -7,6 +7,52 @@ const limit = (value, upper) => Number.isInteger(value) && value >= 2 && value <
 const named = value => typeof value === 'string' && value.trim().length >= 1 &&
   value.trim().length <= 32 && !/[\p{Cc}\p{Cf}]/u.test(value);
 
+function roundSchema(schema) {
+  if (!schema || typeof schema.label !== 'string' || !Array.isArray(schema.options) ||
+      schema.options.length === 0 || schema.options.length > 32) return null;
+  const options = new Map();
+  const paired = new Set();
+  for (const option of schema.options) {
+    if (!option || !validId(option.key) || typeof option.label !== 'string' || options.has(option.key) ||
+        !Array.isArray(option.values) || option.values.length === 0 || option.values.length > 128 ||
+        !option.values.every(choice => choice && Number.isSafeInteger(choice.value) && typeof choice.label === 'string') ||
+        new Set(option.values.map(choice => choice.value)).size !== option.values.length ||
+        !option.values.some(choice => choice.value === option.default)) return null;
+    options.set(option.key, {key:option.key, label:option.label, default:option.default,
+      values:option.values.map(({value,label}) => ({value,label})), ...(option.maximum && {maximum:option.maximum})});
+  }
+  for (const option of options.values()) {
+    if (option.maximum === undefined) continue;
+    const upper = options.get(option.maximum);
+    if (!upper || upper === option || paired.has(upper.key) || paired.has(option.key) ||
+        option.default > upper.default) return null;
+    paired.add(option.key);
+    paired.add(upper.key);
+  }
+  return {label:schema.label, options:[...options.values()]};
+}
+
+function setRoundOption(schema, defaults, key, value) {
+  const option = schema?.options.find(option => option.key === key);
+  if (!option?.values.some(choice => choice.value === value)) return false;
+  for (const lower of schema.options) {
+    if (!lower.maximum) continue;
+    const upper = schema.options.find(option => option.key === lower.maximum);
+    let replacement;
+    if (key === lower.key && value > defaults[upper.key]) {
+      replacement = Math.min(...upper.values.map(choice => choice.value).filter(choice => choice >= value));
+      if (!Number.isFinite(replacement)) return false;
+      defaults[upper.key] = replacement;
+    } else if (key === upper.key && value < defaults[lower.key]) {
+      replacement = Math.max(...lower.values.map(choice => choice.value).filter(choice => choice <= value));
+      if (!Number.isFinite(replacement)) return false;
+      defaults[lower.key] = replacement;
+    }
+  }
+  defaults[key] = value;
+  return true;
+}
+
 export class PartyFormation {
   constructor({lobbyId,maxTeams,maxParticipants,maxPlayersPerTeam}) {
     this.id = lobbyId;
@@ -26,11 +72,18 @@ export class PartyFormation {
     if (!validId(message.lobbyId) || !limit(message.maxTeams,maxTeams) ||
         !limit(message.maxParticipants,maxPartyParticipants) || !Number.isInteger(message.maxPlayersPerTeam) ||
         message.maxPlayersPerTeam < 1 || message.maxPlayersPerTeam > maxTeamSize) return null;
-    return new PartyFormation(message);
+    const formation = new PartyFormation(message);
+    if (message.roundSchema !== undefined) {
+      formation.roundSchema = roundSchema(message.roundSchema);
+      if (!formation.roundSchema) return null;
+      formation.roundDefaults = Object.fromEntries(formation.roundSchema.options.map(option => [option.key, option.default]));
+    }
+    return formation;
   }
 
   snapshot(players) {
     return {type:'party.formation.state',lobbyId:this.id,revision:this.revision,
+      ...(this.roundSchema && {roundSchema:this.roundSchema, roundDefaults:{...this.roundDefaults}}),
       hostPlayerId:this.hostPlayerId,status:this.status,maxTeams:this.maxTeams,maxParticipants:this.maxParticipants,
       maxPlayersPerTeam:this.maxPlayersPerTeam,teams:this.teams.map(team => ({...team})),
       participants:[...this.members].map(([playerId,member]) => {
@@ -104,6 +157,10 @@ export class PartyFormation {
         if (this.teams.length >= this.maxTeams) return {reason:'team_limit'};
         this.teams.push({id:'team-' + this.nextTeam++,name});
       }
+    } else if (action === 'party.formation.option') {
+      if (!isHost) return {reason:'organizer_required'};
+      if (!setRoundOption(this.roundSchema, this.roundDefaults, message.key, message.value))
+        return {reason:'invalid_round_options'};
     } else if (action === 'party.formation.ready') {
       if (!isHost) return {reason:'organizer_required'};
       for (const [playerId, member] of this.members) {
@@ -123,7 +180,8 @@ export class PartyFormation {
         return !player?.conn || player.conn.closed;
       }))) return {reason:'player_disconnected'};
       this.status = 'checking';
-      this.pending = {requestId:message.requestId,hostPlayerId:id,teams};
+      this.pending = {requestId:message.requestId,hostPlayerId:id,teams,
+        ...(this.roundDefaults && {roundDefaults:{...this.roundDefaults}})};
       this.revision++;
       return {draft:{type:action,lobbyId:this.id,revision:this.revision,...this.pending}};
     } else return {reason:'unknown_action'};

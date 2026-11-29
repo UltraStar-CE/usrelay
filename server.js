@@ -2171,7 +2171,7 @@ async function handleClientMessage(conn, msg) {
     return;
   }
   player.lastSeenMs = Date.now();
-  if (['party.formation.join','party.formation.team','party.formation.name','party.formation.ready'].includes(msg.type)) {
+  if (['party.formation.join','party.formation.team','party.formation.name','party.formation.option','party.formation.ready'].includes(msg.type)) {
     handleClientFormation(conn,room,player,msg);
     return;
   }

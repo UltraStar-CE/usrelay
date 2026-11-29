@@ -7,6 +7,7 @@ const errors = {
   unknown_team:'That team is no longer available.',
   team_full:'That team is full.',
   organizer_required:'Only the Party organizer can do that.',
+  invalid_round_options:'That round setting is unavailable.',
   invalid_name:'Enter a team name of up to 32 characters.',
   duplicate_team:'That team name is already in use.',
   team_limit:'The team limit has been reached.',
@@ -30,6 +31,12 @@ export function createPartyFormation({panel, identity, send, canUseMic, canJoin 
   const saveName = organizer.querySelector('[data-formation-save]');
   const ready = organizer.querySelector('[data-formation-ready]');
   const status = panel.querySelector('[role=status]');
+  const settings = panel.ownerDocument.createElement('details');
+  const heading = panel.ownerDocument.createElement('summary');
+  const fields = panel.ownerDocument.createElement('div');
+  fields.className = 'formation-round-options';
+  settings.append(heading, fields);
+  ready.before(settings);
   let view, pending, timer;
 
   function finish() {
@@ -40,6 +47,7 @@ export function createPartyFormation({panel, identity, send, canUseMic, canJoin 
     finish();
     view = undefined;
     name.value = '';
+    settings.open = false;
     mic.checked = false;
     status.textContent = '';
     paint();
@@ -75,6 +83,20 @@ export function createPartyFormation({panel, identity, send, canUseMic, canJoin 
     mic.disabled = !enabled;
     organizer.hidden = view.status === 'ready' || !hosting;
     saveName.disabled = !enabled;
+    settings.hidden = !view.roundSchema;
+    if (view.roundSchema) {
+      heading.textContent = view.roundSchema.label;
+      fields.replaceChildren(...view.roundSchema.options.map(field => {
+        const label = panel.ownerDocument.createElement('label');
+        const select = panel.ownerDocument.createElement('select');
+        select.append(...field.values.map(choice => option(choice.label, choice.value)));
+        select.value = view.roundDefaults[field.key];
+        select.disabled = !enabled;
+        select.addEventListener('change', () => action('option', {key:field.key,value:Number(select.value)}));
+        label.append(field.label, select);
+        return label;
+      }));
+    }
     const assigned = view.participants.filter(person => person.teamId && !person.spectator);
     const unassigned = view.participants.filter(person => !person.teamId && !person.spectator);
     ready.disabled = !enabled || unassigned.length > 0 || new Set(assigned.map(person => person.teamId)).size < 2 ||
@@ -105,7 +127,7 @@ export function createPartyFormation({panel, identity, send, canUseMic, canJoin 
       status.textContent = 'The game is disconnected.';
       return;
     }
-    pending = requestId;
+    pending = {requestId, type};
     timer = setTimeout(() => {
       finish();
       status.textContent = 'The game did not respond.';
@@ -135,10 +157,11 @@ export function createPartyFormation({panel, identity, send, canUseMic, canJoin 
       return true;
     }
     if (message.type === 'party.formation.ack') {
-      if (view?.lobbyId === message.lobbyId && pending === message.requestId) {
+      if (view?.lobbyId === message.lobbyId && pending?.requestId === message.requestId) {
+        const type = pending.type;
         finish();
         status.textContent = message.accepted ? '' : errors[message.reason] || 'The game rejected this change.';
-        if (message.accepted) name.value = '';
+        if (message.accepted && type === 'name') name.value = '';
         paint();
       }
       return true;
