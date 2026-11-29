@@ -318,3 +318,32 @@ test('phone drafts respect organizer authority, roles, stable teams and native R
   host.send({type:'party.formation.close',lobbyId,requestId:'close'});
   await alice.read('party.formation.state',m=>m.status==='closed');
 });
+for (const replaceLiveHost of [false, true]) {
+  test(`interrupted quiz stays sealed until the resumed host clears it (takeover = ${replaceLiveHost})`, {timeout:10000}, async t => {
+    const {open, createRoom, phone} = await startRelay(t);
+    const {host, room} = await createRoom();
+    const {client, identity} = await phone(room, 'Singer', 1);
+    const question = {type:'party.quiz.state', phase:'open', fields:['title'],
+      eligiblePlayerIds:[identity.playerId], remainingMs:60000};
+    host.send({...question, quizId:'original'});
+    await client.read('party.quiz.state', m => m.phase === 'open');
+    if (!replaceLiveHost) {
+      host.socket.close();
+      await client.read('party.quiz.state', m => m.phase === 'closed');
+    }
+    const resumed = await open('host');
+    resumed.send({type:'host.hello', roomId:room.roomId, hostToken:room.hostToken});
+    assert.equal((await resumed.read('room.resumed')).interruptedQuizId, 'original');
+    assert.equal((await client.read('party.quiz.state', m => m.phase === 'closed')).answer, undefined);
+    resumed.send({type:'party.quiz.state', phase:'reveal', quizId:'original', answer:{title:'secret'}});
+    assert.equal((await resumed.read('party.quiz.ack', m => m.phase === 'reveal')).accepted, false);
+    resumed.send({...question, quizId:'next'});
+    await resumed.read('party.quiz.ack', m => m.quizId === 'next' && !m.accepted);
+    resumed.send({type:'party.quiz.state', phase:'clear', quizId:'original'});
+    await client.read('party.quiz.state', m => m.phase === 'clear' && m.quizId === 'original');
+    resumed.send({...question, quizId:'next'});
+    await client.read('party.quiz.state', m => m.phase === 'open' && m.quizId === 'next');
+    client.send({type:'party.quiz.guess', quizId:'next', requestId:'fresh', fields:{title:'new guess'}});
+    assert.equal((await resumed.read('party.quiz.guess')).playerId, identity.playerId);
+  });
+}

@@ -574,6 +574,13 @@ function playerHeartbeatExpired(player, now = Date.now()) {
   return lastSeen > 0 && now - lastSeen >= playerHeartbeatTimeoutMs;
 }
 
+function interruptQuiz(room) {
+  if (!room.quiz?.phase || room.quiz.interrupted) return;
+  room.quiz.interrupt();
+  for (const player of room.players.values())
+    player.conn?.sendJson({...room.quiz.view(player.playerId), protocol:protocolVersion});
+}
+
 function resumeRoom(hostConn, hello, webApp, companionViews) {
   const roomId = String(hello.roomId || '');
   const hostToken = String(hello.hostToken || '');
@@ -581,6 +588,7 @@ function resumeRoom(hostConn, hello, webApp, companionViews) {
   const room = roomsById.get(roomId);
   if (!room || room.hostToken !== hostToken) return null;
   if (room.host && !room.host.closed && room.host !== hostConn) {
+    interruptQuiz(room);
     room.host.close();
   }
   attachHostToRoom(hostConn, room, hostToken);
@@ -597,6 +605,7 @@ function resumeRoom(hostConn, hello, webApp, companionViews) {
   if (companionViews) updateCompanionViews(room, companionViews);
   hostConn.sendJson({
     type: 'room.resumed',
+    ...(room.quiz?.interrupted && {interruptedQuizId:room.quiz.id}),
     partyQuizV1: true,
     partyFormationV1: true,
     companionViews: roomViews(room),
@@ -2962,6 +2971,7 @@ class WebSocketConnection {
       const room = this.room;
       if (room.host === this) {
         room.hostedParty?.suspend();
+        interruptQuiz(room);
         room.host = null;
         room.partySeats = null;
         room.partySeatClaims.clear();

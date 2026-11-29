@@ -9,9 +9,17 @@ export class PartyQuiz {
 
   get sealed() { return this.phase === 'open' || this.phase === 'closed'; }
 
+  interrupt() {
+    if (!this.phase) return;
+    this.interrupted = true;
+    this.phase = 'closed';
+    this.answer = undefined;
+  }
+
   state(message) {
     const {quizId, phase} = message;
     if (!validId(quizId) || !['open', 'closed', 'reveal', 'clear'].includes(phase)) return false;
+    if (this.interrupted && phase !== 'clear') return false;
     if (phase === 'open') {
       if (this.phase && (this.phase !== 'open' || this.id !== quizId)) return false;
       const fields = Array.isArray(message.fields) ? [...new Set(message.fields)] : [];
@@ -39,6 +47,7 @@ export class PartyQuiz {
       if (phase === this.phase) return true;
       if (phase === 'clear') {
         this.phase = undefined;
+        this.interrupted = false;
         this.entries.clear();
         this.locked.clear();
         this.answer = undefined;
@@ -87,7 +96,7 @@ export class PartyQuiz {
   result(message) {
     const {quizId, requestId, targetPlayerId} = message;
     const entry = this.entries?.get(targetPlayerId)?.get(requestId);
-    if (!this.sealed || quizId !== this.id || !entry || !Array.isArray(message.lockedFields)) return null;
+    if (this.interrupted || !this.sealed || quizId !== this.id || !entry || !Array.isArray(message.lockedFields)) return null;
     const locked = this.locked.get(targetPlayerId) || new Set();
     if (message.lockedFields.some(field => !entry.includes(field) && !locked.has(field))) return null;
     for (const field of message.lockedFields) locked.add(field);
