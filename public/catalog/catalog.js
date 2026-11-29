@@ -2,6 +2,7 @@ import {songLanguages, songInitial} from '/song-metadata.js';
 import {createApiRequests} from '/api-requests.js';
 import {loadSongs} from '/song-query.js';
 import {renderCompanionViews} from '/companion-views.js';
+import {createPartySeats} from '/party-seats.js';
 const protocol = 1;
 const sessionKey = 'usdx.remote.session.v1';
 const nameKey = 'usdx.remote.name.v1';
@@ -1626,12 +1627,18 @@ async function finishCatalogTransfer(message) {
   render();
 }
 
+const partySeats = createPartySeats({
+  panel:document.getElementById('partySeats'), identity:()=>state, send
+});
+
 async function handleMessage(message) {
+  if (partySeats.handle(message)) return;
   if (message.type === 'companion.views') {
     renderCompanionViews(state.displayCode, message.companionViews, 'catalog');
     return;
   }
   if (message.type === 'client.joined') {
+    partySeats.reset();
     renderCompanionViews(message.displayCode, message.companionViews, 'catalog');
     Object.assign(state, {
       roomId: message.roomId,
@@ -1653,6 +1660,7 @@ async function handleMessage(message) {
   }
 
   if (message.type === 'host.disconnected') {
+    partySeats.reset();
     leaveClosedRoom('Game disconnected.');
     return;
   }
@@ -1803,6 +1811,7 @@ function connectAndJoin(displayCode, name, resume = null) {
   });
   ws.addEventListener('close', () => {
     if (state.ws !== ws) return;
+    partySeats.reset();
     apiRequests.disconnect();
     state.catalogInFlight = false;
     state.requestId = '';

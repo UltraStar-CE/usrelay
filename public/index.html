@@ -64,6 +64,13 @@
           <p id="radioStatus" role="status">The native game supplies playback, lyrics and scores. This view never captures a microphone.</p>
           <a href="/">Return to Relay</a>
         </section>
+        <section id="partySeats" class="panel" hidden>
+          <h2>Join a game team</h2>
+          <label>Team and singer <select></select></label>
+          <label class="check-row" hidden><input type="checkbox"> Use this phone's mic</label>
+          <button type="button" disabled>Join seat</button>
+          <p role="status"></p>
+        </section>
         <div class="tabs">
           <button type="button" class="tab active" data-tab="mic"><img class="action-icon" src="/icons/microphone.svg" alt=""><span class="action-label">Mic</span><span id="routeWarning" class="route-status" role="status" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 2 23 22H1Z"/><path stroke="#422f08" stroke-width="2" d="M12 9v6m0 2v2"/></svg> Server</span></button>
           <button type="button" class="tab" data-tab="songs"><img class="action-icon" src="/icons/music.svg" alt=""><span class="action-label">Songs</span></button>
