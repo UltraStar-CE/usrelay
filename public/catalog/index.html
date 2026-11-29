@@ -68,6 +68,22 @@
           <p role="status"></p>
         </section>
         <nav id="companionViews" aria-label="Companion views" hidden></nav>
+        <section id="partyFormation" class="panel" hidden>
+          <h2>Form teams</h2>
+          <p data-formation-role></p>
+          <ul data-formation-players></ul>
+          <label>Team <select data-formation-team></select></label>
+          <label class="check-row"><input type="checkbox" data-formation-mic> Use this phone's mic</label>
+          <button type="button" data-formation-join>Join as player</button>
+          <button type="button" data-formation-observe>Watch as spectator</button>
+          <div data-formation-organizer hidden>
+            <button type="button" data-formation-ready>Ready</button>
+            <label>Team to edit <select></select></label>
+            <label>Team name <input maxlength="32"></label>
+            <button type="button" data-formation-save>Save team name</button>
+          </div>
+          <p role="status"></p>
+        </section>
         <section id="partySeats" class="panel" hidden>
           <h2>Join a game team</h2>
           <label>Team and singer <select></select></label>
@@ -192,6 +208,6 @@
       <input id="previewSlider" class="preview-slider" type="range" min="0" max="0" value="0" step="1" aria-label="Preview position">
     </div>
     <audio id="previewAudio" preload="none"></audio>
-    <script src="/catalog/catalog.js?v=party-quiz" type="module"></script>
+    <script src="/catalog/catalog.js?v=party-formation" type="module"></script>
   </body>
 </html>

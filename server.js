@@ -1,5 +1,6 @@
 import {relayCommands, companionContract} from './companion-contract.mjs';
 import {PartyQuiz} from './party-quiz.mjs';
+import {PartyFormation} from './party-formation.mjs';
 import {SongWishes} from './song-wishes.mjs';
 import {HostedParty} from './hosted-party.mjs';
 import http from 'node:http';
@@ -511,6 +512,7 @@ function createRoom(hostConn, hello, webApp, companionViews) {
   hostConn.sendJson({
     type: 'room.created',
     partyQuizV1: true,
+    partyFormationV1: true,
     companionViews: roomViews(room),
     protocol: protocolVersion,
     roomId,
@@ -596,6 +598,7 @@ function resumeRoom(hostConn, hello, webApp, companionViews) {
   hostConn.sendJson({
     type: 'room.resumed',
     partyQuizV1: true,
+    partyFormationV1: true,
     companionViews: roomViews(room),
     protocol: protocolVersion,
     roomId: room.roomId,
@@ -610,6 +613,7 @@ function resumeRoom(hostConn, hello, webApp, companionViews) {
   sendRemotePlayersSnapshotToHost(room);
   broadcastPlayers(room, {type:'host.resumed',protocol:protocolVersion,
     roomId:room.roomId,displayCode:room.displayCode});
+  if (room.formation) broadcastFormation(room);
   updateRoomGameState(room);
   broadcastPlaylistAutomation(room);
   log('room.resumed', { roomId: room.roomId, displayCode: room.displayCode, players: room.players.size, webApp: room.webApp || 'default' });
@@ -683,6 +687,7 @@ function startPlaylistCountdown(room, fields = {}) {
 }
 
 function removeRoom(room, reason) {
+  clearTimeout(room.formation?.timer);
   if (!room || !roomsById.has(room.roomId)) return;
   clearPlaylistCountdown(room);
   if (room.hostDisconnectTimer) {
@@ -883,6 +888,7 @@ function removePlayerFromRoom(room, target, reason) {
   if (target.resumeTimer) clearTimeout(target.resumeTimer);
   target.resumeTimer = null;
   room.players.delete(target.playerId);
+  if (room.formation?.remove(target.playerId, room.players)) broadcastFormation(room);
   if (room.controllerPlayerId === target.playerId) room.controllerPlayerId = null;
   refreshControllerPlayerId(room);
   if (target.conn && !target.conn.closed) {
@@ -1464,6 +1470,10 @@ function handleHostMessage(conn, msg) {
     return;
   }
   room.lastSeenMs = Date.now();
+  if (['party.formation.open','party.formation.close','party.formation.transfer','party.formation.result'].includes(msg.type)) {
+    if (conn === room.host) handleHostFormation(conn, room, msg);
+    return;
+  }
   if (msg.type === 'party.quiz.state') {
     if (conn !== room.host) return;
     room.quiz ||= new PartyQuiz();
@@ -1851,6 +1861,7 @@ function handleClientJoin(conn, msg) {
     if (room.quiz?.phase) conn.sendJson({...room.quiz.view(resumed.playerId), protocol:protocolVersion});
     sendSongRuntimeSnapshot(conn, room);
     if (room.partySeats) conn.sendJson(room.partySeats);
+    if (room.formation) broadcastFormation(room);
     sendSongSelectSnapshot(conn, room, resumed);
     if (!room.quiz?.sealed) conn.sendJson(playlistAutomationPayload(room));
     updateRoomGameState(room);
@@ -1931,6 +1942,7 @@ function handleClientJoin(conn, msg) {
   if (room.quiz?.phase) conn.sendJson({...room.quiz.view(player.playerId), protocol:protocolVersion});
   sendSongRuntimeSnapshot(conn, room);
   if (room.partySeats) conn.sendJson(room.partySeats);
+  if (room.formation) conn.sendJson(formationSnapshot(room));
   sendSongSelectSnapshot(conn, room, player);
   if (!room.quiz?.sealed) conn.sendJson(playlistAutomationPayload(room));
   broadcastRoom(room, playerAssignedMessage(room, player));
@@ -1943,6 +1955,85 @@ const PARTY_SEAT_CLAIM_TIMEOUT_MS = 8000;
 
 function validPartyRequestId(requestId) {
   return typeof requestId === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(requestId);
+}
+
+function formationSnapshot(room) {
+  return {...room.formation.snapshot(room.players), protocol:protocolVersion};
+}
+
+function broadcastFormation(room) {
+  broadcastRoom(room, formationSnapshot(room));
+}
+
+function formationAck(conn, lobbyId, requestId, accepted, reason) {
+  conn?.sendJson({type:'party.formation.ack', protocol:protocolVersion, lobbyId,
+    requestId, accepted, ...(reason && {reason})});
+}
+
+function handleHostFormation(conn, room, msg) {
+  const {lobbyId,requestId} = msg;
+  if (!validPartyRequestId(lobbyId) || !validPartyRequestId(requestId)) return;
+  if (msg.type === 'party.formation.open') {
+    room.formationIds ||= new Set();
+    if (!room.formation && !room.formationIds.has(lobbyId) && room.formationIds.size < 1024) {
+      room.formation = PartyFormation.open(msg);
+      if (room.formation) {
+        room.formationIds.add(lobbyId);
+        for (const pending of room.partySeatClaims.values())
+          sendPartySeatAck(pending.conn,room,pending.requestId,pending.seatId,false,'lobby_busy');
+        room.partySeatClaims.clear();
+      }
+    }
+    const accepted = room.formation?.id === lobbyId;
+    formationAck(conn,lobbyId,requestId,accepted,accepted ? '' : 'invalid_lobby');
+    if (accepted) broadcastFormation(room);
+    return;
+  }
+  if (room.formation?.id !== lobbyId) {
+    if (msg.type !== 'party.formation.result') formationAck(conn,lobbyId,requestId,false,'wrong_lobby');
+    return;
+  }
+  if (msg.type === 'party.formation.close') {
+    clearTimeout(room.formation.timer);
+    room.formation = null;
+    broadcastRoom(room,{type:'party.formation.state',protocol:protocolVersion,lobbyId,status:'closed'});
+    formationAck(conn,lobbyId,requestId,true);
+  } else if (msg.type === 'party.formation.transfer') {
+    const accepted = room.formation.transfer(msg.targetPlayerId,room.players);
+    formationAck(conn,lobbyId,requestId,accepted,accepted ? '' : 'invalid_organizer');
+    if (accepted) broadcastFormation(room);
+  } else {
+    const organizer = room.formation.result(msg);
+    if (!organizer) return;
+    clearTimeout(room.formation.timer);
+    formationAck(room.players.get(organizer)?.conn,lobbyId,requestId,msg.accepted,
+      typeof msg.reason === 'string' ? msg.reason.slice(0,64) : '');
+    broadcastFormation(room);
+  }
+}
+
+function handleClientFormation(conn, room, player, msg) {
+  if (conn !== player.conn || !validPartyRequestId(msg.lobbyId) || !validPartyRequestId(msg.requestId)) return;
+  const formation = room.formation;
+  if (!room.host || room.host.closed || !formation || room.quiz?.sealed) {
+    formationAck(conn,msg.lobbyId,msg.requestId,false,'lobby_closed');
+    return;
+  }
+  const {reason,draft} = formation.apply(player,msg,room.players);
+  if (!draft) formationAck(conn,msg.lobbyId,msg.requestId,!reason,reason);
+  if (reason) return;
+  if (draft) {
+    room.host.sendJson({...draft,protocol:protocolVersion});
+    formation.timer = setTimeout(() => {
+      if (room.formation !== formation) return;
+      const organizer = formation.result({lobbyId:formation.id,requestId:msg.requestId,accepted:false});
+      if (!organizer) return;
+      formationAck(room.players.get(organizer)?.conn,formation.id,msg.requestId,false,'host_timeout');
+      broadcastFormation(room);
+    },8000);
+    formation.timer.unref?.();
+  }
+  broadcastFormation(room);
 }
 
 function handlePartyMicAssignment(conn, room, msg) {
@@ -2070,6 +2161,10 @@ async function handleClientMessage(conn, msg) {
     return;
   }
   player.lastSeenMs = Date.now();
+  if (['party.formation.join','party.formation.team','party.formation.name','party.formation.ready'].includes(msg.type)) {
+    handleClientFormation(conn,room,player,msg);
+    return;
+  }
   if (msg.type === 'party.quiz.guess') {
     if (player.conn !== conn) return;
     const guess = room.host && room.quiz?.guess(player.playerId, msg);
@@ -2084,6 +2179,10 @@ async function handleClientMessage(conn, msg) {
     msg.type === 'control.command')) return;
 
   if (msg.type === 'party.seat.claim') {
+    if (room.formation) {
+      sendPartySeatAck(conn,room,msg.requestId,msg.seatId,false,'lobby_busy');
+      return;
+    }
     handlePartySeatClaim(conn, room, player, msg);
     return;
   }
@@ -2888,11 +2987,13 @@ class WebSocketConnection {
         return;
       }
       player.conn = null;
+      if (room.formation) broadcastFormation(room);
       room.partySeatClaims.delete(player.playerId);
       room.hostedParty?.rosterChanged();
       if (player.resumeTimer) clearTimeout(player.resumeTimer);
       player.resumeTimer = setTimeout(() => {
         room.players.delete(player.playerId);
+        if (room.formation?.remove(player.playerId,room.players)) broadcastFormation(room);
         if (room.controllerPlayerId === player.playerId) room.controllerPlayerId = null;
         refreshControllerPlayerId(room);
         room.host?.sendJson({

@@ -82,6 +82,40 @@ The native game remains responsible for pitch, scoring and timing.
 
 ## Scope of follow-up integrations
 
+### Phone team formation
+
+The optional draft uses `partyFormationV1`, advertised to the game in
+`room.created` and `room.resumed`. The game opens it with
+`party.formation.open`, a fresh `lobbyId`, a `requestId`, and independent
+`maxTeams`, `maxPlayersPerTeam` and `maxParticipants` caps. Each cap may
+be at most 24. `maxParticipants` limits roster entries, independent of
+simultaneous microphone availability. Without an open draft, classic
+desktop seat claims work as before.
+
+The relay sends `party.formation.state` to the game and phones. It
+contains `lobbyId`, `revision`, `status`, `hostPlayerId`, the caps,
+`teams:[{id,name}]`, and
+`participants:[{playerId,name,connected,spectator,teamId,phoneMic}]`.
+Clients include the current `lobbyId`, `revision`, and an opaque
+`requestId` with each action. `party.formation.join` chooses player or
+spectator and optionally asks to use that phone's mic.
+`party.formation.team` changes only the sender's own assignment or mic
+choice. The first player to join becomes organizer. Only the organizer
+can `party.formation.name` (add or rename a team) or
+`party.formation.ready`. The game can move organizer duties to a
+connected lobby member with `party.formation.transfer`, including an
+explicitly chosen spectator, without enrolling them as a singer.
+
+Ready freezes edits and sends the game a draft `party.formation.ready`
+with `lobbyId`, `requestId`, `revision`, `hostPlayerId`, and
+`teams:[{id,name,players:[{playerId,name,phoneMic}]}]`. Empty teams and
+spectators are omitted. The game verifies and imports this draft before
+answering with `party.formation.result` and the same `lobbyId` and
+`requestId`, `accepted` and an optional `reason`. The relay sends a
+private `party.formation.ack` for actions. Ready succeeds only after a
+matching accepted result, otherwise the draft returns to editing.
+The game closes the draft with `party.formation.close` when done.
+
 ### Private Party quizzes
 
 Host room creation and resume advertise support with `partyQuizV1: true`.
