@@ -246,3 +246,75 @@ test('guessing seals song metadata and media and routes locks only to the curren
     eligiblePlayerIds:[identity.playerId],remainingMs:60000});
   await host.read('party.quiz.ack', m => m.phase === 'open' && !m.accepted);
 });
+
+test('phone drafts respect organizer authority, roles, stable teams and native Ready acknowledgement', {timeout:10000}, async t => {
+  const {open,createRoom,phone} = await startRelay(t);
+  const {host,room} = await createRoom();
+  assert.equal(room.partyFormationV1,true);
+  const {client:observer,identity:observerId} = await phone(room,'Observer');
+  const {client:alice,identity:aliceId} = await phone(room,'Alice',1);
+  const {client:bob,identity:bobId} = await phone(room,'Bob',2);
+  const lobbyId = 'draft-A';
+  let state;
+  host.send({type:'party.formation.open',lobbyId,requestId:'open',maxTeams:3,maxPlayersPerTeam:2,maxParticipants:3});
+  assert.equal((await host.read('party.formation.ack', m=>m.requestId==='open')).accepted,true);
+  state = await host.read('party.formation.state');
+  async function action(peer, kind, requestId, args = {}, reason) {
+    const revision = state.revision;
+    peer.send({type:'party.formation.'+kind,lobbyId,requestId,revision,...args});
+    const reply = await peer.read('party.formation.ack', m=>m.requestId===requestId);
+    assert.equal(reply.reason,reason);
+    if (!reason) state = await host.read('party.formation.state', m=>m.revision > revision);
+  }
+
+  await action(observer,'join','watch',{spectator:true,phoneMic:true});
+  assert.equal(state.hostPlayerId,'');
+  assert.equal(state.participants[0].phoneMic,false);
+  await action(alice,'join','alice-mic',{spectator:false,phoneMic:true,playerId:observerId.playerId});
+  assert.equal(state.hostPlayerId,aliceId.playerId);
+  await action(bob,'join','bob-usb',{spectator:false,phoneMic:false});
+  await action(bob,'name','guest-mutation',{name:'Spoof',playerId:aliceId.playerId},'organizer_required');
+  await action(alice,'name','name-first',{name:'Blue'});
+  const firstTeam = state.teams[0].id;
+  await action(alice,'name','rename-first',{teamId:firstTeam,name:'Azure'});
+  assert.deepEqual(state.teams[0],{id:firstTeam,name:'Azure'});
+  await action(alice,'name','name-second',{name:'Green'});
+  const secondTeam = state.teams[1].id;
+  await action(alice,'name','blank-team',{name:'Unused'});
+  await action(alice,'name','over-limit',{name:'Extra'},'team_limit');
+
+  await action(alice,'team','alice-choose',{teamId:firstTeam,phoneMic:true});
+  await action(bob,'team','bob-choose',{teamId:secondTeam,phoneMic:false,targetPlayerId:aliceId.playerId});
+  assert.equal(state.participants.find(player=>player.playerId===aliceId.playerId).teamId,firstTeam);
+  await action(observer,'team','observer-team',{teamId:firstTeam},'spectator');
+  await action(observer,'join','observer-enroll',{spectator:false,phoneMic:false});
+  await action(observer,'team','observer-select',{teamId:secondTeam});
+  await action(observer,'join','observer-return',{spectator:true});
+
+  const replacement = await open('client');
+  replacement.send({type:'client.join',displayCode:room.displayCode,name:observerId.name,
+    playerId:observerId.playerId,playerToken:observerId.playerToken});
+  const resumed = await replacement.read('party.formation.state');
+  assert.equal(resumed.participants.find(player=>player.playerId===observerId.playerId).spectator,true);
+  assert.equal(resumed.hostPlayerId,aliceId.playerId);
+
+  host.send({type:'party.formation.transfer',lobbyId,requestId:'transfer',targetPlayerId:observerId.playerId});
+  assert.equal((await host.read('party.formation.ack', m=>m.requestId==='transfer')).accepted,true);
+  state = await host.read('party.formation.state',m=>m.hostPlayerId===observerId.playerId);
+  await action(alice,'ready','old-organizer',{},'organizer_required');
+  replacement.send({type:'party.formation.ready',lobbyId,requestId:'ready',revision:state.revision});
+  const draft = await host.read('party.formation.ready');
+  assert.deepEqual(draft.teams,[
+    {id:firstTeam,name:'Azure',players:[{playerId:aliceId.playerId,name:'Alice',phoneMic:true}]},
+    {id:secondTeam,name:'Green',players:[{playerId:bobId.playerId,name:'Bob',phoneMic:false}]}
+  ]);
+  assert.equal(draft.hostPlayerId,observerId.playerId);
+  assert.equal((await replacement.read('party.formation.state',m=>m.status==='checking')).teams.length,3);
+  assert(!replacement.messages.some(m=>m.type==='party.formation.ack' && m.requestId==='ready'));
+  host.send({type:'party.formation.result',lobbyId,requestId:'different',accepted:true});
+  host.send({type:'party.formation.result',lobbyId,requestId:'ready',accepted:true});
+  assert.equal((await replacement.read('party.formation.ack',m=>m.requestId==='ready')).accepted,true);
+  assert.equal((await alice.read('party.formation.state',m=>m.status==='ready')).teams.length,2);
+  host.send({type:'party.formation.close',lobbyId,requestId:'close'});
+  await alice.read('party.formation.state',m=>m.status==='closed');
+});

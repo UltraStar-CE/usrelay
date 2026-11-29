@@ -1347,3 +1347,10 @@ body.radio-view .app-version { display:none; }
 #partyQuiz form { display: grid; gap: .75rem; }
 #partyQuiz form[hidden], #partyQuiz label[hidden] { display: none; }
 #partyQuiz output { color: #75d89b; }
+.forming-party > #partySeats { display: none; }
+#partyFormation:not([hidden]),
+#partyFormation [data-formation-organizer]:not([hidden]) { display: grid; gap: .65rem; }
+#partyFormation :is(h2, p, ul) { margin-block: 0; }
+#partyFormation :is(p, ul):empty, #partyFormation label[hidden] { display: none; }
+#partyFormation .check-row:not([hidden]) { display: flex; gap: .5rem; align-items: center; }
+#partyFormation input[type=checkbox] { width: auto; min-height: auto; }

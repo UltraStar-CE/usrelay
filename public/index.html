@@ -74,6 +74,22 @@
           <p id="radioStatus" role="status">The native game supplies playback, lyrics and scores. This view never captures a microphone.</p>
           <a href="/">Return to Relay</a>
         </section>
+        <section id="partyFormation" class="panel" hidden>
+          <h2>Form teams</h2>
+          <p data-formation-role></p>
+          <ul data-formation-players></ul>
+          <label>Team <select data-formation-team></select></label>
+          <label class="check-row"><input type="checkbox" data-formation-mic> Use this phone's mic</label>
+          <button type="button" data-formation-join>Join as player</button>
+          <button type="button" data-formation-observe>Watch as spectator</button>
+          <div data-formation-organizer hidden>
+            <button type="button" data-formation-ready>Ready</button>
+            <label>Team to edit <select></select></label>
+            <label>Team name <input maxlength="32"></label>
+            <button type="button" data-formation-save>Save team name</button>
+          </div>
+          <p role="status"></p>
+        </section>
         <section id="partySeats" class="panel" hidden>
           <h2>Join a game team</h2>
           <label>Team and singer <select></select></label>
@@ -600,6 +616,6 @@
       </div>
     </div>
     <div id="appVersion" class="app-version">v20261026-native-inputs-party</div>
-    <script src="/app.js?v=party-quiz" type="module"></script>
+    <script src="/app.js?v=party-formation" type="module"></script>
   </body>
 </html>
