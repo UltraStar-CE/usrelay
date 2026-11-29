@@ -1677,6 +1677,10 @@ function handleHostMessage(conn, msg) {
     sendPartySeatAck(player.conn, room, msg.requestId, msg.seatId, msg.accepted, msg.reason);
     return;
   }
+  if (msg.type === 'party.mic.assign') {
+    if (conn === room.host) handlePartyMicAssignment(conn, room, msg);
+    return;
+  }
   if (['song.library.progress', 'playlist.state', 'playlist.automation.event', 'party.state', 'party.notification', 'error'].includes(msg.type)) {
     broadcastRoom(room, { ...msg, protocol: protocolVersion });
     return;
@@ -1889,6 +1893,60 @@ function handleClientJoin(conn, msg) {
 
 const PARTY_SEAT_CLAIM_TIMEOUT_MS = 8000;
 
+function validPartyRequestId(requestId) {
+  return typeof requestId === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(requestId);
+}
+
+function handlePartyMicAssignment(conn, room, msg) {
+  const {requestId, assignments} = msg;
+  const reply = reason => conn.sendJson({
+    type:'party.mic.ack', protocol:protocolVersion, roomId:room.roomId,
+    requestId:validPartyRequestId(requestId) ? requestId : '', accepted:!reason,
+    ...(reason && {reason})
+  });
+  if (!validPartyRequestId(requestId) || !Array.isArray(assignments) || assignments.length > 24) {
+    return reply('invalid_request');
+  }
+
+  const validSlot = slot => Number.isInteger(slot) && slot >= 0 && slot <= room.maxPlayers;
+  const moves = new Map();
+  const destinations = new Set();
+  for (const entry of assignments) {
+    if (typeof entry?.playerId !== 'string' || !validSlot(entry.fromSlot) || !validSlot(entry.slot) ||
+        moves.has(entry.playerId) || (entry.slot > 0 && destinations.has(entry.slot))) {
+      return reply('invalid_request');
+    }
+    const player = room.players.get(entry.playerId);
+    if (!isLivePlayer(player) || player.slot !== entry.fromSlot) return reply('stale_assignment');
+    if (entry.slot > 0) destinations.add(entry.slot);
+    moves.set(entry.playerId, {player, slot:entry.slot});
+  }
+
+  const changed = [...moves.values()].filter(move => move.player.slot !== move.slot);
+  for (const {player, slot} of changed) {
+    if (slot === 0) continue;
+    if (room.inputs?.some(input => input.local && input.slot === slot)) return reply('slot_unavailable');
+    for (const occupant of room.players.values()) {
+      if (occupant !== player && occupant.slot === slot &&
+          (!moves.has(occupant.playerId) || moves.get(occupant.playerId).slot === slot)) {
+        return reply('slot_unavailable');
+      }
+    }
+  }
+
+  for (const {player, slot} of changed) {
+    markSlotSwitch(player, slot);
+    player.slot = slot;
+  }
+  if (changed.length) {
+    // The host verifies the final owner map before acting on the acknowledgment.
+    sendRemotePlayersSnapshotToHost(room);
+    for (const {player} of changed) broadcastPlayers(room, playerAssignedMessage(room, player));
+    updateRoomGameState(room, {broadcast:true});
+  }
+  return reply();
+}
+
 function validPartySeatId(seatId) {
   return typeof seatId === 'string' && /^[1-9]\d{0,2}\/[1-9]\d{0,2}$/.test(seatId);
 }
@@ -1904,7 +1962,7 @@ function sendPartySeatAck(conn, room, requestId, seatId, accepted, reason) {
 function handlePartySeatClaim(conn, room, player, msg) {
   if (player.conn !== conn) return;
   const {requestId, seatId, revision} = msg;
-  const validRequestId = typeof requestId === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(requestId);
+  const validRequestId = validPartyRequestId(requestId);
   const validSeatId = validPartySeatId(seatId);
   const reject = reason => sendPartySeatAck(
     conn, room, validRequestId ? requestId : '', validSeatId ? seatId : '', false, reason
@@ -1967,6 +2025,10 @@ async function handleClientMessage(conn, msg) {
 
   if (msg.type === 'party.seat.claim') {
     handlePartySeatClaim(conn, room, player, msg);
+    return;
+  }
+  if (msg.type === 'party.mic.assign') {
+    conn.sendJson({type:'error', protocol:protocolVersion, code:'host.required'});
     return;
   }
 

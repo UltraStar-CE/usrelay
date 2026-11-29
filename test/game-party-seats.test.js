@@ -4,7 +4,7 @@ import {spawn} from 'node:child_process';
 import {once} from 'node:events';
 import net from 'node:net';
 
-test('desktop seat requests use the joined identity and receive private results', {timeout:10000}, async t => {
+async function startRelay(t) {
   const reservation = net.createServer().listen(0, '127.0.0.1');
   await once(reservation, 'listening');
   const {port} = reservation.address();
@@ -44,21 +44,29 @@ test('desktop seat requests use the joined identity and receive private results'
     };
   }
 
-  const host = await open('host');
-  host.send({type:'host.hello', maxPlayers:4});
-  const room = await host.read('room.created');
+  async function createRoom() {
+    const host = await open('host');
+    host.send({type:'host.hello', maxPlayers:4, capabilities:['rawPcmV1']});
+    return {host, room:await host.read('room.created')};
+  }
+  async function phone(room, name, preferredSlot = 0) {
+    const client = await open('client');
+    client.send({type:'client.join', displayCode:room.displayCode, name, preferredSlot});
+    return {client, identity:await client.read('client.joined')};
+  }
+  return {open, createRoom, phone};
+}
+
+test('desktop seat requests use the joined identity and receive private results', {timeout:10000}, async t => {
+  const {open, createRoom, phone} = await startRelay(t);
+  const {host, room} = await createRoom();
   const seats = [
     {seatId:'1/1', name:'Alice', teamName:'Blue', playerId:''},
     {seatId:'2/1', name:'Bob', teamName:'Green', playerId:''}
   ];
   host.send({type:'party.seats', revision:3, seats});
-  async function phone(name, preferredSlot = 0) {
-    const client = await open('client');
-    client.send({type:'client.join', displayCode:room.displayCode, name, preferredSlot});
-    return {client, identity:await client.read('client.joined')};
-  }
-  const {client: first, identity: singer} = await phone('Phone singer', 2);
-  const {client: second, identity: controller} = await phone('Phone controller');
+  const {client: first, identity: singer} = await phone(room, 'Phone singer', 2);
+  const {client: second, identity: controller} = await phone(room, 'Phone controller');
   assert.deepEqual((await first.read('party.seats')).seats, seats);
   assert.equal((await second.read('party.seats')).revision, 3);
 
@@ -108,4 +116,61 @@ test('desktop seat requests use the joined identity and receive private results'
   await reconnect.read('host.disconnected');
   reconnect.send({type:'party.seat.claim', requestId:'disconnected', seatId:'1/1', revision:5});
   assert.equal((await reconnect.read('party.seat.ack', msg => msg.requestId === 'disconnected')).reason, 'host_unavailable');
+});
+
+test('desktop microphone handoffs validate and move slots in one room transaction', {timeout:10000}, async t => {
+  const {createRoom, phone} = await startRelay(t);
+  const {host, room} = await createRoom();
+  const {client:first, identity:a} = await phone(room, 'A', 2);
+  const {client:second, identity:b} = await phone(room, 'B', 3);
+  const {client:unrelatedPhone, identity:unrelated} = await phone(room, 'Unrelated microphone', 4);
+  const {client:spectator, identity:controller} = await phone(room, 'Controller');
+  host.send({type:'input.state', inputs:[{slot:1, local:true}], seq:1});
+  await spectator.read('game.state', msg => msg.inputs.some(input => input.slot === 1));
+  const move = (identity, fromSlot, slot) => ({playerId:identity.playerId, fromSlot, slot});
+  const swap = [move(a, 2, 3), move(b, 3, 2)];
+  async function assign(requestId, assignments) {
+    host.send({type:'party.mic.assign', requestId, assignments});
+    return host.read('party.mic.ack', msg => msg.requestId === requestId);
+  }
+
+  const {host:otherHost} = await createRoom();
+  otherHost.send({type:'party.mic.assign', roomId:room.roomId, requestId:'wrong-room', assignments:swap});
+  assert.equal((await otherHost.read('party.mic.ack')).reason, 'stale_assignment');
+  first.send({type:'party.mic.assign', requestId:'client-forgery', assignments:swap});
+  assert.equal((await first.read('error', msg => msg.code === 'host.required')).code, 'host.required');
+  assert.equal((await assign('stale', [move(a, 2, 0), move(b, 4, 2)])).reason, 'stale_assignment');
+  assert.equal((await assign('local', [move(a, 2, 1), move(b, 3, 0)])).reason, 'slot_unavailable');
+  assert.equal((await assign('occupied', [move(a, 2, 4), move(b, 3, 0)])).reason, 'slot_unavailable');
+  assert.equal((await assign('duplicate', [move(a, 2, 3), move(b, 3, 3)])).reason, 'invalid_request');
+  assert.equal((await assign('noop', [])).accepted, true);
+  assert.equal((await assign('swap', swap)).accepted, true);
+
+  const snapshot = await host.read('remote.players.snapshot', msg =>
+    msg.players.find(p => p.playerId === a.playerId)?.slot === 3);
+  assert.ok(host.messages.indexOf(snapshot) < host.messages.findIndex(msg => msg.requestId === 'swap'));
+  const actual = snapshot.players.map(p => [p.playerId, p.name, p.role, p.slot]);
+  assert.deepEqual(actual, [a,b,unrelated,controller].map((p, i) => [p.playerId,p.name,p.role,[3,2,4,0][i]]));
+  assert.equal((await first.read('player.assigned', msg => msg.playerId === a.playerId && msg.slot === 3)).name, a.name);
+  assert.equal((await second.read('player.assigned', msg => msg.playerId === b.playerId && msg.slot === 2)).name, b.name);
+  assert.equal(first.messages.some(msg => msg.type === 'party.mic.ack'), false);
+  assert.equal((await assign('replay-stale', swap)).reason, 'stale_assignment');
+
+  const packet = Buffer.alloc(980);
+  packet.write('UAP1');
+  packet.writeUInt32LE(48000, 8);
+  packet.writeUInt32LE(480, 12);
+  const sendPcm = () => first.send({type:'audio.pcm', slot:2, pcm:packet.toString('base64')});
+  sendPcm();
+  const forwarded = await host.read('audio.pcm', msg => msg.playerId === a.playerId);
+  assert.equal(forwarded.slot, 3, 'PCM follows the authoritative slot after swapping');
+  assert.equal((await assign('park', [move(a, 3, 0)])).accepted, true);
+  assert.equal((await first.read('player.assigned', msg => msg.playerId === a.playerId && msg.slot === 0)).role, a.role);
+  sendPcm();
+  assert.equal((await first.read('error', msg => msg.code === 'audio.invalid')).code, 'audio.invalid');
+  const disconnected = once(unrelatedPhone.socket, 'close');
+  unrelatedPhone.socket.close();
+  await disconnected;
+  assert.equal((await assign('reserved-for-reconnect', [move(a, 0, 4)])).reason, 'slot_unavailable');
+  assert.equal((await assign('restore', [move(a, 0, 3)])).accepted, true);
 });
