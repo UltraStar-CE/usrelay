@@ -194,6 +194,7 @@ test('guessing seals song metadata and media and routes locks only to the curren
   const {open, createRoom, phone, port} = await startRelay(t);
   const {host, room} = await createRoom();
   const {client: player, identity} = await phone(room, 'Participant', 1);
+  assert.equal(room.partyQuizV1, true);
   const {client: other, identity: spectator} = await phone(room, 'Spectator');
   const {host: unrelatedHost, room: unrelatedRoom} = await createRoom();
   const {client: unrelated} = await phone(unrelatedRoom, 'Different room');
@@ -202,6 +203,7 @@ test('guessing seals song metadata and media and routes locks only to the curren
   await player.read('song.started');
   host.send({type:'party.quiz.state',quizId:'quiz-7',phase:'open',fields:['artist','title'],
     eligiblePlayerIds:[identity.playerId],remainingMs:60000, answer:{title:secret}});
+  assert.equal((await host.read('party.quiz.ack', m => m.phase === 'open')).accepted,true);
   const publicView = await other.read('party.quiz.state');
   assert.equal(publicView.eligible,false);
   assert.equal(publicView.answer,undefined);
@@ -234,9 +236,13 @@ test('guessing seals song metadata and media and routes locks only to the curren
   assert.equal(other.messages.some(msg => msg.requestId === 'guess'),false);
   assert.equal(host.messages.some(msg => msg.requestId === 'spoof'),false);
   host.send({type:'party.quiz.state',quizId:'quiz-7',phase:'closed'});
+  assert.equal((await host.read('party.quiz.ack', m => m.phase === 'closed')).accepted,true);
   assert.equal((await resumed.read('party.quiz.state',msg => msg.phase === 'closed')).answer,undefined);
   host.send({type:'party.quiz.state',quizId:'quiz-7',phase:'reveal',answer:{title:secret,path:'/local/file'}});
   assert.deepEqual((await resumed.read('party.quiz.state',msg => msg.phase === 'reveal')).answer,{title:secret});
   host.send({type:'party.quiz.state',quizId:'quiz-7',phase:'clear'});
   await resumed.read('party.quiz.state',msg => msg.phase === 'clear');
+  host.send({type:'party.quiz.state',quizId:'quiz-7',phase:'open',fields:['title'],
+    eligiblePlayerIds:[identity.playerId],remainingMs:60000});
+  await host.read('party.quiz.ack', m => m.phase === 'open' && !m.accepted);
 });

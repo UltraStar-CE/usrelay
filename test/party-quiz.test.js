@@ -45,14 +45,16 @@ test('phone renders private locks, keeps the other field editable and clears the
     return {value:'',mark,closest:()=>label};
   };
   const elements = {artist:makeInput(),title:makeInput()};
-  const status = {}, button = {}, sent = [];
+  const status = {}, timer = {}, button = {}, sent = [];
   const form = {elements:{namedItem:key => elements[key]},querySelector:() => button,
-    addEventListener(_name, submit) { this.submit = () => submit({preventDefault(){}}); }};
-  const panel = {querySelector:key => key === 'form' ? form : status,
+    addEventListener(name, listener) { this[name] = () => listener({preventDefault(){}}); }};
+  const panel = {querySelector:key => ({form,'[role=timer]':timer,'[role=status]':status})[key],
     parentElement:{classList:{add(){},remove(){}}}};
   const quiz = createPartyQuiz({panel,send:message => (sent.push(message),true),requestId:()=> 'guess'});
   quiz.handle({type:'party.quiz.state',...open,eligible:true,lockedFields:[]});
+  assert.equal(button.disabled,true);
   elements.artist.value = 'Correct';
+  form.input();
   form.submit();
   assert.deepEqual(sent[0].fields,{artist:'Correct'});
   quiz.handle({type:'party.quiz.result',quizId:'wrong',requestId:'guess',lockedFields:['title']});

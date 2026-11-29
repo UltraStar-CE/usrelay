@@ -3,6 +3,7 @@ export function createPartyQuiz({panel, send, onSeal, clock = () => performance.
     ('guess_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2))}) {
   const form = panel.querySelector('form');
   const status = panel.querySelector('[role=status]');
+  const timerLabel = panel.querySelector('[role=timer]');
   const button = form.querySelector('button');
   const fields = ['artist', 'title'];
   const inputs = Object.fromEntries(fields.map(field => [field, form.elements.namedItem(field)]));
@@ -14,7 +15,10 @@ export function createPartyQuiz({panel, send, onSeal, clock = () => performance.
     panel.parentElement.classList.remove('quiz-visible');
     view = pending = undefined;
     deadline = 0;
-    for (const field of fields) inputs[field].value = '';
+    for (const field of fields) {
+      inputs[field].value = '';
+      inputs[field].placeholder = '';
+    }
   }
 
   function paint() {
@@ -30,17 +34,22 @@ export function createPartyQuiz({panel, send, onSeal, clock = () => performance.
       const locked = view.lockedFields.includes(field);
       input.closest('label').hidden = !view.fields.includes(field);
       input.disabled = !editable || locked;
+      input.placeholder = locked ? 'Answer accepted' : '';
       input.closest('label').querySelector('output').textContent = locked ? '✓ Correct' : '';
     }
-    button.disabled = !editable || Boolean(pending) || fields.every(field => inputs[field].disabled);
+    button.disabled = !editable || Boolean(pending) ||
+      fields.every(field => inputs[field].disabled || !inputs[field].value.trim());
+    timerLabel.hidden = !editable;
     if (view.phase === 'reveal') status.textContent = fields.map(field => view.answer?.[field]).filter(Boolean).join(' - ');
     else if (!editable) status.textContent = remaining && !view.eligible ? 'Waiting for the reveal' : 'Guessing closed. Waiting for the reveal.';
     else {
-      status.textContent = Math.ceil(remaining / 1000) + ' seconds left';
+      status.textContent = '';
+      timerLabel.textContent = Math.ceil(remaining / 1000) + ' seconds left';
       timer = setTimeout(paint, Math.min(1000, remaining));
     }
   }
 
+  form.addEventListener('input', paint);
   form.addEventListener('submit', event => {
     event.preventDefault();
     if (!view || button.disabled) return;
@@ -62,7 +71,6 @@ export function createPartyQuiz({panel, send, onSeal, clock = () => performance.
       const nextDeadline = clock() + Number(message.remainingMs || 0);
       deadline = deadline ? Math.min(deadline, nextDeadline) : nextDeadline;
       if (!view && ['open', 'closed'].includes(message.phase)) onSeal?.();
-      pending = undefined;
       view = {...message, fields:message.fields || [], lockedFields:message.lockedFields || []};
       paint();
       return true;
