@@ -2,6 +2,7 @@ import {createSavedSingers} from './saved-singers.js';
 import {createMicGestures} from './mic-gestures.js';
 import {createSongWishes} from './song-wishes.js';
 import {createPerformanceRequests} from './performance-requests.js';
+import {createPartySeats} from './party-seats.js';
 import {createRadioDisplay} from './radio-display.js';
 import {renderCompanionViews} from './companion-views.js';
 import {audioTimingView} from './audio-timing.js';
@@ -5299,8 +5300,12 @@ if (radioView) {document.body.classList.add('radio-view');document.getElementByI
 const songWishes = createSongWishes({send:sendRelay, identity:()=>state, document});
 
 const performanceRequests = createPerformanceRequests({document,storage:localStorage,state:()=>state,send:sendRelay,control:sendControl,confirm:window.confirm.bind(window)});
+state.partySeats = radioView ? null : createPartySeats({
+  panel:document.getElementById('partySeats'), identity:()=>state, send:sendRelay
+});
 
 async function handleMessage(message) {
+  if (state.partySeats?.handle(message)) return;
   if (message.type === 'roster.ack' && savedSingers.handle(message)) return;
   if ((String(message.type).startsWith('wish.') || message.type === 'client.joined') && songWishes.handle(message)) return;
   if ((String(message.type).startsWith('request.')||message.type==='client.joined') && performanceRequests.handle(message)) return;
@@ -5329,6 +5334,7 @@ async function handleMessage(message) {
   }
 
   if (message.type === 'client.joined') {
+    state.partySeats?.reset();
     const recoveredTransport = Boolean(state.relayRecovering);
     cancelRelayRecovery();
     if (state.roomId !== message.roomId) {
@@ -5397,6 +5403,7 @@ async function handleMessage(message) {
   }
 
   if (message.type === 'host.disconnected') {
+    state.partySeats?.reset();
     waitForGameReconnect();
     return;
   }
@@ -5436,6 +5443,7 @@ async function handleMessage(message) {
   if (message.type === 'player.assigned' && message.playerId === state.playerId) {
     if (state.rawPcmV1 && state.slot !== message.slot) closeP2p(true);
     state.slot = message.slot;
+    state.partySeats?.render();
     if (Number(state.slot) <= 0) void stopMic();
     if (state.rawPcmV1) startP2p();
     state.role = message.role;
@@ -5571,6 +5579,7 @@ async function handleMessage(message) {
           }
         }
         state.slot = self.slot;
+        state.partySeats?.render();
         if (state.role !== self.role) {
           state.role = self.role;
           songWishes.refresh();
@@ -5986,6 +5995,7 @@ function connectAndJoin(displayCode, name, resume = null) {
   });
   ws.addEventListener('close', () => {
     if (state.ws !== ws) return;
+    state.partySeats?.reset();
     apiRequests.disconnect();
     if (state.pageUnloading) {
       saveSessionForReload();

@@ -493,6 +493,8 @@ function createRoom(hostConn, hello, webApp, companionViews) {
     lastSongStarted: null,
     lastSongLyrics: null,
     lastSongSelectState: null,
+    partySeats: null,
+    partySeatClaims: new Map(),
     lastSongLibraryProgress: null,
     catalogRequests: new Map(),
     hostDisconnectTimer: null,
@@ -715,6 +717,8 @@ function markHostDisconnected(room, reason = 'disconnect') {
   const host = room.host;
   room.host = null;
   room.hostDisconnectedAtMs = Date.now();
+  room.partySeats = null;
+  room.partySeatClaims.clear();
   room.lastSeenMs = Date.now();
   broadcastRoom(room, {
     type: 'host.disconnected',
@@ -1636,6 +1640,43 @@ function handleHostMessage(conn, msg) {
     room.players.get(String(msg.targetPlayerId))?.conn?.sendJson({...msg,protocol:protocolVersion});
     return;
   }
+  if (msg.type === 'party.seats') {
+    if (conn !== room.host || !Number.isSafeInteger(msg.revision) || msg.revision < 0 ||
+        !Array.isArray(msg.seats) || msg.seats.length > 64 ||
+        (room.partySeats && msg.revision <= room.partySeats.revision)) return;
+    const seats = [];
+    const seatIds = new Set();
+    for (const seat of msg.seats) {
+      if (!validPartySeatId(seat?.seatId) || seatIds.has(seat.seatId) ||
+          typeof seat.name !== 'string' || typeof seat.teamName !== 'string') return;
+      seatIds.add(seat.seatId);
+      seats.push({
+        seatId: seat.seatId,
+        name: seat.name.slice(0, 256),
+        teamName: seat.teamName.slice(0, 256),
+        playerId: typeof seat.playerId === 'string' ? seat.playerId.slice(0, 128) : ''
+      });
+    }
+    room.partySeats = {type:'party.seats', protocol:protocolVersion, roomId:room.roomId, revision:msg.revision, seats};
+    broadcastPlayers(room, room.partySeats);
+    if (seats.length === 0) {
+      for (const pending of room.partySeatClaims.values()) {
+        sendPartySeatAck(pending.conn, room, pending.requestId, pending.seatId, false, 'lobby_closed');
+      }
+      room.partySeatClaims.clear();
+    }
+    return;
+  }
+  if (msg.type === 'party.seat.ack') {
+    if (conn !== room.host || typeof msg.accepted !== 'boolean') return;
+    const player = room.players.get(msg.targetPlayerId);
+    const pending = room.partySeatClaims.get(msg.targetPlayerId);
+    if (!pending || !player || pending.conn !== player.conn ||
+        pending.requestId !== msg.requestId || pending.seatId !== msg.seatId) return;
+    room.partySeatClaims.delete(player.playerId);
+    sendPartySeatAck(player.conn, room, msg.requestId, msg.seatId, msg.accepted, msg.reason);
+    return;
+  }
   if (['song.library.progress', 'playlist.state', 'playlist.automation.event', 'party.state', 'party.notification', 'error'].includes(msg.type)) {
     broadcastRoom(room, { ...msg, protocol: protocolVersion });
     return;
@@ -1714,6 +1755,7 @@ function handleClientJoin(conn, msg) {
       resumed.conn.player = null;
       resumed.conn.close();
     }
+    room.partySeatClaims.delete(resumed.playerId);
     enforceControllerRole(resumed);
     resumed.conn = conn;
     resumed.companionView = view;
@@ -1757,6 +1799,7 @@ function handleClientJoin(conn, msg) {
       resumed: true
     });
     sendSongRuntimeSnapshot(conn, room);
+    if (room.partySeats) conn.sendJson(room.partySeats);
     sendSongSelectSnapshot(conn, room, resumed);
     conn.sendJson(playlistAutomationPayload(room));
     updateRoomGameState(room);
@@ -1835,12 +1878,68 @@ function handleClientJoin(conn, msg) {
     p2p: publicP2pConfig(room)
   });
   sendSongRuntimeSnapshot(conn, room);
+  if (room.partySeats) conn.sendJson(room.partySeats);
   sendSongSelectSnapshot(conn, room, player);
   conn.sendJson(playlistAutomationPayload(room));
   broadcastRoom(room, playerAssignedMessage(room, player));
   sendRemotePlayersSnapshotToHost(room);
   updateRoomGameState(room);
   log('player.joined', { roomId: room.roomId, displayCode: room.displayCode, playerId, slot, role });
+}
+
+const PARTY_SEAT_CLAIM_TIMEOUT_MS = 8000;
+
+function validPartySeatId(seatId) {
+  return typeof seatId === 'string' && /^[1-9]\d{0,2}\/[1-9]\d{0,2}$/.test(seatId);
+}
+
+function sendPartySeatAck(conn, room, requestId, seatId, accepted, reason) {
+  conn.sendJson({
+    type:'party.seat.ack', protocol:protocolVersion, roomId:room.roomId,
+    requestId, seatId, accepted,
+    ...(typeof reason === 'string' && {reason:reason.slice(0, 128)})
+  });
+}
+
+function handlePartySeatClaim(conn, room, player, msg) {
+  if (player.conn !== conn) return;
+  const {requestId, seatId, revision} = msg;
+  const validRequestId = typeof requestId === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(requestId);
+  const validSeatId = validPartySeatId(seatId);
+  const reject = reason => sendPartySeatAck(
+    conn, room, validRequestId ? requestId : '', validSeatId ? seatId : '', false, reason
+  );
+  if (!validRequestId || !validSeatId || !Number.isSafeInteger(revision) || revision < 0) {
+    reject('invalid_request');
+    return;
+  }
+  if (!room.host || room.host.closed) {
+    reject('host_unavailable');
+    return;
+  }
+  const roster = room.partySeats;
+  if (!roster || roster.revision !== revision) {
+    if (roster) conn.sendJson(roster);
+    reject('stale_roster');
+    return;
+  }
+  const seat = roster.seats.find(entry => entry.seatId === seatId);
+  if (!seat || (seat.playerId && seat.playerId !== player.playerId)) {
+    reject('seat_unavailable');
+    return;
+  }
+  const now = Date.now();
+  const pending = room.partySeatClaims.get(player.playerId);
+  if (pending?.expiresAt > now) {
+    if (pending.requestId !== requestId) reject('claim_pending');
+    return;
+  }
+  room.partySeatClaims.set(player.playerId, {requestId, seatId, conn, expiresAt:now + PARTY_SEAT_CLAIM_TIMEOUT_MS});
+  room.host.sendJson({
+    type:'party.seat.claim', protocol:protocolVersion, roomId:room.roomId,
+    requestId, seatId, revision, playerId:player.playerId, displayName:player.name,
+    slot:player.slot, phoneMic:msg.phoneMic === true && Number(player.slot) > 0
+  });
 }
 
 async function handleClientMessage(conn, msg) {
@@ -1865,6 +1964,11 @@ async function handleClientMessage(conn, msg) {
     return;
   }
   player.lastSeenMs = Date.now();
+
+  if (msg.type === 'party.seat.claim') {
+    handlePartySeatClaim(conn, room, player, msg);
+    return;
+  }
 
   if (String(msg.type).startsWith('wish.')) {
     room.wishes ||= new SongWishes();
@@ -2638,6 +2742,8 @@ class WebSocketConnection {
       if (room.host === this) {
         room.hostedParty?.suspend();
         room.host = null;
+        room.partySeats = null;
+        room.partySeatClaims.clear();
         room.hostDisconnectedAtMs = Date.now();
         room.lastSeenMs = Date.now();
         broadcastRoom(room, {
@@ -2660,6 +2766,7 @@ class WebSocketConnection {
         return;
       }
       player.conn = null;
+      room.partySeatClaims.delete(player.playerId);
       room.hostedParty?.rosterChanged();
       if (player.resumeTimer) clearTimeout(player.resumeTimer);
       player.resumeTimer = setTimeout(() => {
