@@ -106,10 +106,19 @@ can `party.formation.name` (add or rename a team) or
 connected lobby member with `party.formation.transfer`, including an
 explicitly chosen spectator, without enrolling them as a singer.
 
+An optional native `roundSchema:{label,options:[{key,label,default,values:[{value,label}],maximum?}]}`
+advertises defaults for the Custom round. A formation snapshot includes this
+schema and `roundDefaults`, a map of option keys to integer values. The
+organizer can edit one value with `party.formation.option` and its `key` and
+`value`. If an edit crosses a paired range, the relay adjusts the other
+endpoint to the nearest allowed compatible value or rejects the edit if none
+exists. Organizer transfer preserves the room's choices.
+
 Ready freezes edits and sends the game a draft `party.formation.ready`
 with `lobbyId`, `requestId`, `revision`, `hostPlayerId`, and
 `teams:[{id,name,players:[{playerId,name,phoneMic}]}]`. Empty teams and
-spectators are omitted. The game verifies and imports this draft before
+spectators are omitted. The draft includes `roundDefaults` when a schema was
+provided. The game verifies and imports this draft before
 answering with `party.formation.result` and the same `lobbyId` and
 `requestId`, `accepted` and an optional `reason`. The relay sends a
 private `party.formation.ack` for actions. Ready succeeds only after a
