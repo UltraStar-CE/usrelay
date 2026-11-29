@@ -87,8 +87,8 @@ The native game remains responsible for pitch, scoring and timing.
 The optional draft uses `partyFormationV1`, advertised to the game in
 `room.created` and `room.resumed`. The game opens it with
 `party.formation.open`, a fresh `lobbyId`, a `requestId`, and independent
-`maxTeams`, `maxPlayersPerTeam` and `maxParticipants` caps. Each cap may
-be at most 24. `maxParticipants` limits roster entries, independent of
+`maxTeams`, `maxPlayersPerTeam` (up to 24 each) and `maxParticipants` (up
+to 576) caps. `maxParticipants` limits roster entries, independent of
 simultaneous microphone availability. Without an open draft, classic
 desktop seat claims work as before.
 

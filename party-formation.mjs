@@ -20,7 +20,7 @@ export class PartyFormation {
 
   static open(message) {
     if (!validId(message.lobbyId) || !limit(message.maxTeams,24) ||
-        !limit(message.maxParticipants,24) || !Number.isInteger(message.maxPlayersPerTeam) ||
+        !limit(message.maxParticipants,24 * 24) || !Number.isInteger(message.maxPlayersPerTeam) ||
         message.maxPlayersPerTeam < 1 || message.maxPlayersPerTeam > 24) return null;
     return new PartyFormation(message);
   }
