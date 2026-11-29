@@ -1059,3 +1059,8 @@ body.preview-active .catalog-shell {
     min-height: auto;
   }
 }
+
+#appScreen.quiz-visible > :not(#partyQuiz) { display: none; }
+#partyQuiz form { display: grid; gap: .75rem; }
+#partyQuiz form[hidden], #partyQuiz label[hidden] { display: none; }
+#partyQuiz output { color: #75d89b; }

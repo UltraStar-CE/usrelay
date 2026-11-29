@@ -1,4 +1,5 @@
 import {relayCommands, companionContract} from './companion-contract.mjs';
+import {PartyQuiz} from './party-quiz.mjs';
 import {SongWishes} from './song-wishes.mjs';
 import {HostedParty} from './hosted-party.mjs';
 import http from 'node:http';
@@ -412,7 +413,7 @@ function publicRoom(room) {
     controllerPlayerId: room.controllerPlayerId,
     gameState: room.gameState,
     webApp: room.webApp || 'default',
-    playlistAutomation: playlistAutomationPayload(room)
+    playlistAutomation: room.quiz?.sealed ? undefined : playlistAutomationPayload(room)
   };
 }
 
@@ -1092,6 +1093,7 @@ function songSelectForPlayer(message, player = null) {
 }
 
 function sendSongSelectSnapshot(conn, room, player = conn.player) {
+  if (room.quiz?.sealed) return;
   if (room.lastCatalogManifest) conn.sendJson({ ...room.lastCatalogManifest, playerId: player?.playerId || null });
   if (room.lastSongSelectState) conn.sendJson(songSelectForPlayer({ ...room.lastSongSelectState, screenActive: room.gameState?.state === 'song_select' }, player));
   if (room.lastSongLibraryProgress) conn.sendJson(room.lastSongLibraryProgress);
@@ -1283,6 +1285,7 @@ function requestCatalogFromHost(conn, room, player, options = {}) {
 }
 
 function sendSongRuntimeSnapshot(conn, room) {
+  if (room.quiz?.sealed) return;
   if (room.lastApiState) conn.sendJson(room.lastApiState);
   if (room.lastSongStarted) conn.sendJson(room.lastSongStarted);
   if (room.lastSongLyrics) conn.sendJson(room.lastSongLyrics);
@@ -1459,6 +1462,32 @@ function handleHostMessage(conn, msg) {
     return;
   }
   room.lastSeenMs = Date.now();
+  if (msg.type === 'party.quiz.state') {
+    if (conn !== room.host) return;
+    room.quiz ||= new PartyQuiz();
+    if (!room.quiz.state(msg)) return;
+    if (room.quiz.sealed) {
+      for (const key of ['lastApiState','lastSongStarted','lastSongLyrics','lastScreenInfo',
+        'lastSongSelectState','lastSongLibraryProgress','lastCatalogManifest','lastContinuousState']) room[key] = null;
+      room.gameState = {type:'game.state', protocol:protocolVersion, state:'party_quiz',
+        seq:(Number(room.gameState?.seq) || 0) + 1};
+      room.catalogRequests?.clear();
+      for (const [id, request] of previewRequests)
+        if (request.room === room) cancelPreviewRequest(id, 'private_quiz');
+    }
+    for (const player of room.players.values())
+      player.conn?.sendJson({...room.quiz.view(player.playerId), protocol:protocolVersion});
+    return;
+  }
+  if (msg.type === 'party.quiz.result') {
+    if (conn !== room.host) return;
+    const result = room.quiz?.result(msg);
+    if (result) room.players.get(msg.targetPlayerId)?.conn?.sendJson({...result, protocol:protocolVersion});
+    return;
+  }
+  if (room.quiz?.sealed && !['host.views','player.assigned','input.state','party.mic.ack',
+    'clock.sync.pong','client.ack','audio.calibration.started','audio.calibration.result'].includes(msg.type) &&
+    !String(msg.type).startsWith('p2p.')) return;
   if (msg.type === 'host.views') {
     if (conn !== room.host) return;
     const policy = parseCompanionViews(msg.companionViews);
@@ -1470,8 +1499,8 @@ function handleHostMessage(conn, msg) {
   if (['api.state','song.select.state'].includes(msg.type) && msg.apiCapabilities?.includes('continuous.start') && !room.hostedParty) {
     room.hostedParty = new HostedParty({room,
       sendHost:message=>Boolean(room.host && !room.host.closed && room.host.sendJson(message) !== false),
-      sendClient:(id,message)=>room.players.get(id)?.conn?.sendJson({...message,protocol:protocolVersion}),
-      broadcast:message=>broadcastPlayers(room,{...message,protocol:protocolVersion})});
+      sendClient:(id,message)=>!room.quiz?.sealed && room.players.get(id)?.conn?.sendJson({...message,protocol:protocolVersion}),
+      broadcast:message=>!room.quiz?.sealed && broadcastPlayers(room,{...message,protocol:protocolVersion})});
   }
   if (room.hostedParty) queueMicrotask(()=>room.hostedParty?.observe(msg));
 
@@ -1811,10 +1840,11 @@ function handleClientJoin(conn, msg) {
       p2p: publicP2pConfig(room),
       resumed: true
     });
+    if (room.quiz?.phase) conn.sendJson({...room.quiz.view(resumed.playerId), protocol:protocolVersion});
     sendSongRuntimeSnapshot(conn, room);
     if (room.partySeats) conn.sendJson(room.partySeats);
     sendSongSelectSnapshot(conn, room, resumed);
-    conn.sendJson(playlistAutomationPayload(room));
+    if (!room.quiz?.sealed) conn.sendJson(playlistAutomationPayload(room));
     updateRoomGameState(room);
     sendRemotePlayersSnapshotToHost(room);
     log('player.resumed', { roomId: room.roomId, displayCode: room.displayCode, playerId: resumed.playerId, slot: resumed.slot, role: resumed.role });
@@ -1890,10 +1920,11 @@ function handleClientJoin(conn, msg) {
     phoneThresholdV1: room.capabilities.includes('phoneThresholdV1'),
     p2p: publicP2pConfig(room)
   });
+  if (room.quiz?.phase) conn.sendJson({...room.quiz.view(player.playerId), protocol:protocolVersion});
   sendSongRuntimeSnapshot(conn, room);
   if (room.partySeats) conn.sendJson(room.partySeats);
   sendSongSelectSnapshot(conn, room, player);
-  conn.sendJson(playlistAutomationPayload(room));
+  if (!room.quiz?.sealed) conn.sendJson(playlistAutomationPayload(room));
   broadcastRoom(room, playerAssignedMessage(room, player));
   sendRemotePlayersSnapshotToHost(room);
   updateRoomGameState(room);
@@ -2031,6 +2062,18 @@ async function handleClientMessage(conn, msg) {
     return;
   }
   player.lastSeenMs = Date.now();
+  if (msg.type === 'party.quiz.guess') {
+    if (player.conn !== conn) return;
+    const guess = room.host && room.quiz?.guess(player.playerId, msg);
+    if (guess && room.host.sendJson({...guess, protocol:protocolVersion}) !== false) return;
+    if (validPartyRequestId(msg.requestId))
+      conn.sendJson({type:'party.quiz.result', protocol:protocolVersion, quizId:room.quiz?.id,
+        requestId:msg.requestId, lockedFields:room.quiz?.view(player.playerId).lockedFields || [],
+        rejected:true});
+    return;
+  }
+  if (room.quiz?.sealed && (/^(catalog|song|wish|request|api|playlist)\./.test(String(msg.type)) ||
+    msg.type === 'control.command')) return;
 
   if (msg.type === 'party.seat.claim') {
     handlePartySeatClaim(conn, room, player, msg);
@@ -3012,7 +3055,7 @@ const server = http.createServer((req, res) => {
     const byteRange = parseByteRange(req.headers.range);
     const room = roomsById.get(roomId);
     const hasSongIdentity = (Number.isFinite(songId) && songId >= 0) || songKey || artistTitleKey || artist || title;
-    if (!room || !room.host || !hasSongIdentity) {
+    if (!room || !room.host || room.quiz?.sealed || !hasSongIdentity) {
       res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
       res.end('preview unavailable');
       return;

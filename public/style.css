@@ -1342,3 +1342,8 @@ body.radio-view .app-version { display:none; }
 #radioLyrics { font-size:clamp(1.25rem,3vw,2.6rem); text-align:center; min-height:25vh; }
 #radioLyrics .lyric-syllable.upcoming { color:var(--text); opacity:0.9; }
 #radioProgress { width:100%; }
+
+#appScreen.quiz-visible > :not(#partyQuiz) { display: none; }
+#partyQuiz form { display: grid; gap: .75rem; }
+#partyQuiz form[hidden], #partyQuiz label[hidden] { display: none; }
+#partyQuiz output { color: #75d89b; }

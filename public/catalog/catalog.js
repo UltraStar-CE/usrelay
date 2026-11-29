@@ -3,6 +3,7 @@ import {createApiRequests} from '/api-requests.js';
 import {loadSongs} from '/song-query.js';
 import {renderCompanionViews} from '/companion-views.js';
 import {createPartySeats} from '/party-seats.js';
+import {createPartyQuiz} from '/party-quiz.js';
 const protocol = 1;
 const sessionKey = 'usdx.remote.session.v1';
 const nameKey = 'usdx.remote.name.v1';
@@ -1630,8 +1631,10 @@ async function finishCatalogTransfer(message) {
 const partySeats = createPartySeats({
   panel:document.getElementById('partySeats'), identity:()=>state, send
 });
+const partyQuiz = createPartyQuiz({panel:document.getElementById('partyQuiz'), send, onSeal:stopPreview});
 
 async function handleMessage(message) {
+  if (partyQuiz.handle(message)) return;
   if (partySeats.handle(message)) return;
   if (message.type === 'companion.views') {
     renderCompanionViews(state.displayCode, message.companionViews, 'catalog');
@@ -1639,6 +1642,7 @@ async function handleMessage(message) {
   }
   if (message.type === 'client.joined') {
     partySeats.reset();
+    partyQuiz.reset();
     renderCompanionViews(message.displayCode, message.companionViews, 'catalog');
     Object.assign(state, {
       roomId: message.roomId,

@@ -3,6 +3,7 @@ import {createMicGestures} from './mic-gestures.js';
 import {createSongWishes} from './song-wishes.js';
 import {createPerformanceRequests} from './performance-requests.js';
 import {createPartySeats} from './party-seats.js';
+import {createPartyQuiz} from './party-quiz.js';
 import {createRadioDisplay} from './radio-display.js';
 import {renderCompanionViews} from './companion-views.js';
 import {audioTimingView} from './audio-timing.js';
@@ -5303,8 +5304,11 @@ const performanceRequests = createPerformanceRequests({document,storage:localSto
 state.partySeats = radioView ? null : createPartySeats({
   panel:document.getElementById('partySeats'), identity:()=>state, send:sendRelay
 });
+state.partyQuiz = createPartyQuiz({panel:document.getElementById('partyQuiz'), send:sendRelay,
+  onSeal:() => { stopPhonePreview(); stopDeviceMusic(); }});
 
 async function handleMessage(message) {
+  if (state.partyQuiz?.handle(message)) return;
   if (state.partySeats?.handle(message)) return;
   if (message.type === 'roster.ack' && savedSingers.handle(message)) return;
   if ((String(message.type).startsWith('wish.') || message.type === 'client.joined') && songWishes.handle(message)) return;
@@ -5335,6 +5339,7 @@ async function handleMessage(message) {
 
   if (message.type === 'client.joined') {
     state.partySeats?.reset();
+    state.partyQuiz?.reset();
     const recoveredTransport = Boolean(state.relayRecovering);
     cancelRelayRecovery();
     if (state.roomId !== message.roomId) {

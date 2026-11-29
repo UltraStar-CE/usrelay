@@ -1,0 +1,69 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {PartyQuiz} from '../party-quiz.mjs';
+import {createPartyQuiz} from '../public/party-quiz.js';
+
+const open = {quizId:'song-1',phase:'open',fields:['artist','title'],
+  eligiblePlayerIds:['alice','bob'],remainingMs:60000};
+
+test('quiz entry deadline is server-monotonic, immutable and independent per identity', () => {
+  let now = 220;
+  const quiz = new PartyQuiz(() => now);
+  assert(quiz.state({...open,answer:{title:'secret'}}));
+  assert.equal(quiz.view('alice').answer, undefined);
+  assert.equal(quiz.view('spectator').eligible, false);
+  now += 14999;
+  const first = {quizId:'song-1',requestId:'one',playerId:'bob',elapsedMs:9,
+    fields:{title:' Wrong ', artist:'Correct'}};
+  assert.deepEqual(quiz.guess('alice', first), {type:'party.quiz.guess',quizId:'song-1',
+    requestId:'one',playerId:'alice',elapsedMs:14999,fields:{artist:'Correct',title:'Wrong'}});
+  assert.equal(quiz.guess('alice', first), null);
+  assert.equal(quiz.guess('spectator', first), null);
+  assert.equal(quiz.result({...first,targetPlayerId:'bob',lockedFields:['artist']}), null);
+  assert.deepEqual(quiz.result({...first,targetPlayerId:'alice',lockedFields:['artist']}).lockedFields,['artist']);
+  assert.deepEqual(quiz.view('alice').lockedFields, ['artist']);
+  assert.deepEqual(quiz.view('bob').lockedFields, []);
+  now++;
+  assert.equal(quiz.guess('alice',{...first,requestId:'two'}).elapsedMs, 15000);
+  assert(quiz.state(open));
+  now = 30220;
+  assert.deepEqual(quiz.guess('alice',{...first,requestId:'three'}).fields,{title:'Wrong'});
+  now = 60220;
+  assert.equal(quiz.guess('alice',{...first,requestId:'late'}),null);
+  assert.equal(quiz.view('alice').phase,'closed');
+  assert(quiz.sealed);
+  assert(quiz.state({quizId:'song-1',phase:'reveal',answer:{title:'Secret',artist:'Correct',path:'hidden'}}));
+  assert.deepEqual(quiz.view('bob').answer,{title:'Secret',artist:'Correct'});
+  assert(quiz.state({quizId:'song-1',phase:'clear'}));
+  assert(!quiz.state(open));
+});
+
+test('phone renders private locks, keeps the other field editable and clears the reveal', () => {
+  const makeInput = () => {
+    const mark = {};
+    const label = {querySelector:() => mark};
+    return {value:'',mark,closest:()=>label};
+  };
+  const elements = {artist:makeInput(),title:makeInput()};
+  const status = {}, button = {}, sent = [];
+  const form = {elements:{namedItem:key => elements[key]},querySelector:() => button,
+    addEventListener(_name, submit) { this.submit = () => submit({preventDefault(){}}); }};
+  const panel = {querySelector:key => key === 'form' ? form : status,
+    parentElement:{classList:{add(){},remove(){}}}};
+  const quiz = createPartyQuiz({panel,send:message => (sent.push(message),true),requestId:()=> 'guess'});
+  quiz.handle({type:'party.quiz.state',...open,eligible:true,lockedFields:[]});
+  elements.artist.value = 'Correct';
+  form.submit();
+  assert.deepEqual(sent[0].fields,{artist:'Correct'});
+  quiz.handle({type:'party.quiz.result',quizId:'wrong',requestId:'guess',lockedFields:['title']});
+  assert.equal(elements.title.disabled,false);
+  quiz.handle({type:'party.quiz.result',quizId:open.quizId,requestId:'guess',lockedFields:['artist']});
+  assert.equal(elements.artist.disabled,true);
+  assert.match(elements.artist.mark.textContent,/Correct/);
+  assert.equal(elements.title.disabled,false);
+  quiz.handle({type:'party.quiz.state',quizId:open.quizId,phase:'reveal',answer:{artist:'Artist',title:'Title'}});
+  assert.equal(status.textContent,'Artist - Title');
+  quiz.handle({type:'party.quiz.state',quizId:open.quizId,phase:'clear'});
+  assert.equal(panel.hidden,true);
+  assert.equal(elements.artist.value,'');
+});

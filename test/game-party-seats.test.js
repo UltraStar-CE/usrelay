@@ -54,7 +54,7 @@ async function startRelay(t) {
     client.send({type:'client.join', displayCode:room.displayCode, name, preferredSlot});
     return {client, identity:await client.read('client.joined')};
   }
-  return {open, createRoom, phone};
+  return {open, createRoom, phone, port};
 }
 
 test('desktop seat requests use the joined identity and receive private results', {timeout:10000}, async t => {
@@ -188,4 +188,55 @@ test('backing choir cues reach only the designated participant in the same room'
   host.send({type:'party.seats', revision:4, seats:[]});
   await singing.read('party.seats', message => message.revision === 4);
   assert.equal(singing.messages.some(message => message.type === 'party.cue'), false);
+});
+
+test('guessing seals song metadata and media and routes locks only to the current participant', {timeout:10000}, async t => {
+  const {open, createRoom, phone, port} = await startRelay(t);
+  const {host, room} = await createRoom();
+  const {client: player, identity} = await phone(room, 'Participant', 1);
+  const {client: other, identity: spectator} = await phone(room, 'Spectator');
+  const {host: unrelatedHost, room: unrelatedRoom} = await createRoom();
+  const {client: unrelated} = await phone(unrelatedRoom, 'Different room');
+  const secret = 'unreleased title';
+  host.send({type:'song.started',songSeq:7,title:secret});
+  await player.read('song.started');
+  host.send({type:'party.quiz.state',quizId:'quiz-7',phase:'open',fields:['artist','title'],
+    eligiblePlayerIds:[identity.playerId],remainingMs:60000, answer:{title:secret}});
+  const publicView = await other.read('party.quiz.state');
+  assert.equal(publicView.eligible,false);
+  assert.equal(publicView.answer,undefined);
+  unrelatedHost.send({type:'song.started',songSeq:1,title:'ordinary title'});
+  assert.equal((await unrelated.read('song.started')).title,'ordinary title');
+  for (const type of ['song.started','song.lyrics','song.select.state','screen.info','catalog.manifest','api.state','game.state']) {
+    host.send({type,title:secret,metadata:{title:secret},songSeq:9});
+  }
+  const late = await phone(room,'Late');
+  const lateState = await late.client.read('party.quiz.state', msg => msg.quizId === 'quiz-7');
+  assert.equal(lateState.eligible,false);
+  assert.equal(JSON.stringify(late.client.messages).includes(secret),false);
+  const denied = await fetch('http://127.0.0.1:' + port + '/api/song-cover?roomId=' + room.roomId + '&songId=7');
+  assert.equal(denied.status,404);
+  other.send({type:'party.quiz.guess',quizId:'quiz-7',requestId:'spoof',
+    playerId:identity.playerId,fields:{title:secret}});
+  assert.equal((await other.read('party.quiz.result',msg => msg.requestId === 'spoof')).rejected,true);
+  player.send({type:'party.quiz.guess',quizId:'quiz-7',requestId:'guess',playerId:spectator.playerId,
+    elapsedMs:59999,fields:{title:'private guess'}});
+  const guess = await host.read('party.quiz.guess');
+  assert.equal(guess.playerId,identity.playerId);
+  assert(guess.elapsedMs >= 0 && guess.elapsedMs < 59999);
+  host.send({type:'party.quiz.result',quizId:'quiz-7',requestId:'guess',targetPlayerId:identity.playerId,lockedFields:['title']});
+  assert.deepEqual((await player.read('party.quiz.result')).lockedFields,['title']);
+  const resumed = await open('client');
+  resumed.send({type:'client.join',displayCode:room.displayCode,name:identity.name,
+    playerId:identity.playerId,playerToken:identity.playerToken});
+  assert.deepEqual((await resumed.read('party.quiz.state')).lockedFields,['title']);
+  assert.equal(JSON.stringify(resumed.messages).includes(secret),false);
+  assert.equal(other.messages.some(msg => msg.requestId === 'guess'),false);
+  assert.equal(host.messages.some(msg => msg.requestId === 'spoof'),false);
+  host.send({type:'party.quiz.state',quizId:'quiz-7',phase:'closed'});
+  assert.equal((await resumed.read('party.quiz.state',msg => msg.phase === 'closed')).answer,undefined);
+  host.send({type:'party.quiz.state',quizId:'quiz-7',phase:'reveal',answer:{title:secret,path:'/local/file'}});
+  assert.deepEqual((await resumed.read('party.quiz.state',msg => msg.phase === 'reveal')).answer,{title:secret});
+  host.send({type:'party.quiz.state',quizId:'quiz-7',phase:'clear'});
+  await resumed.read('party.quiz.state',msg => msg.phase === 'clear');
 });
