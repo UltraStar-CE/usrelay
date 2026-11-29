@@ -288,6 +288,8 @@ test('phone drafts respect organizer authority, roles, stable teams and native R
   assert.equal(state.participants.find(player=>player.playerId===aliceId.playerId).teamId,firstTeam);
   await action(observer,'team','observer-team',{teamId:firstTeam},'spectator');
   await action(observer,'join','observer-enroll',{spectator:false,phoneMic:false});
+  await action(alice,'ready','waiting-for-observer',{},'choose_teams');
+  assert(!host.messages.some(m => m.type === 'party.formation.ready'));
   await action(observer,'team','observer-select',{teamId:secondTeam});
   await action(observer,'join','observer-return',{spectator:true});
 

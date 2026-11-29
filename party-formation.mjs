@@ -106,6 +106,10 @@ export class PartyFormation {
       }
     } else if (action === 'party.formation.ready') {
       if (!isHost) return {reason:'organizer_required'};
+      for (const [playerId, member] of this.members) {
+        if (!member.spectator && !member.teamId && players.get(playerId)?.role !== 'spectator')
+          return {reason:'choose_teams'};
+      }
       const teams = this.teams.map(team => ({
         id:team.id,
         name:team.name,

@@ -10,6 +10,7 @@ const errors = {
   invalid_name:'Enter a team name of up to 32 characters.',
   duplicate_team:'That team name is already in use.',
   team_limit:'The team limit has been reached.',
+  choose_teams:'Each player needs to choose a team or switch to spectator.',
   need_teams:'At least two teams need a player.',
   player_disconnected:'Wait for all the players on teams to reconnect.',
   lobby_closed:'Team setup is closed.',
@@ -75,7 +76,8 @@ export function createPartyFormation({panel, identity, send, canUseMic, canJoin 
     organizer.hidden = view.status === 'ready' || !hosting;
     saveName.disabled = !enabled;
     const assigned = view.participants.filter(person => person.teamId && !person.spectator);
-    ready.disabled = !enabled || new Set(assigned.map(person => person.teamId)).size < 2 ||
+    const unassigned = view.participants.filter(person => !person.teamId && !person.spectator);
+    ready.disabled = !enabled || unassigned.length > 0 || new Set(assigned.map(person => person.teamId)).size < 2 ||
       assigned.some(person => !person.connected);
     name.disabled = rename.disabled = !enabled;
     role.textContent = view.status === 'ready' ? 'Teams are ready.' :
@@ -87,6 +89,11 @@ export function createPartyFormation({panel, identity, send, canUseMic, canJoin 
       const members = view.participants.filter(person => person.teamId === team.id && !person.spectator);
       row.textContent = team.name + ' - ' + (members.map(person =>
         person.name + (person.connected ? '' : ' (disconnected)')).join(', ') || 'empty');
+      players.append(row);
+    }
+    if (unassigned.length) {
+      const row = panel.ownerDocument.createElement('li');
+      row.textContent = 'Choosing a team: ' + unassigned.map(person => person.name).join(', ');
       players.append(row);
     }
   }
