@@ -65,3 +65,29 @@ test('the phone roster works without secure-context IDs and recovers after rejec
     else delete globalThis.crypto;
   }
 });
+test('choir prompts require opt-in and an active matching song', () => {
+  const addEventListener = () => {};
+  const choir = {checked:false, addEventListener};
+  const cue = {hidden:true};
+  const fields = {select:{addEventListener}, button:{addEventListener}, '[data-choir-opt-in]':choir};
+  const panel = {querySelector:key => fields[key], ownerDocument:{getElementById:() => cue}};
+  const seats = createPartySeats({panel, identity:()=>({}), send:()=>false});
+  const message = {type:'party.cue', phase:'ready', text:'Get ready', songSeq:4};
+  seats.handle({type:'song.started', songSeq:4});
+  seats.handle(message);
+  assert.ok(cue.hidden);
+  choir.checked = true;
+  seats.handle({...message, songSeq:3});
+  assert.ok(cue.hidden);
+  seats.handle(message);
+  assert.equal(cue.textContent, 'Get ready');
+  assert.equal(cue.hidden, false);
+  seats.handle({...message, phase:'sing', text:'Your turn'});
+  assert.equal(cue.textContent, 'Your turn');
+  seats.handle({...message, phase:'clear'});
+  assert.ok(cue.hidden);
+  seats.handle(message);
+  seats.handle({type:'song.ended', songSeq:4});
+  seats.handle(message);
+  assert.ok(cue.hidden);
+});

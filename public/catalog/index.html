@@ -62,9 +62,11 @@
           <h2>Join a game team</h2>
           <label>Team and singer <select></select></label>
           <label hidden><input type="checkbox"> Use this phone's mic</label>
+          <label><input type="checkbox" data-choir-opt-in> Show backing choir cues when I am waiting</label>
           <button type="button" disabled>Join seat</button>
           <p role="status"></p>
         </section>
+        <p id="partyChoirCue" class="panel" role="status" aria-live="polite" hidden></p>
         <header class="topbar">
           <div>
             <span id="roomLabel" class="eyebrow">Room ----</span>

@@ -1636,6 +1636,15 @@ function handleHostMessage(conn, msg) {
     return;
   }
 
+  if (msg.type === 'party.cue') {
+    if (conn !== room.host || !Number.isSafeInteger(msg.songSeq) || msg.songSeq < 1 ||
+        !['ready', 'sing', 'clear'].includes(msg.phase) || typeof msg.text !== 'string' ||
+        msg.text.length > 240) return;
+    room.players.get(msg.targetPlayerId)?.conn?.sendJson({
+      type: 'party.cue', protocol: protocolVersion, songSeq: msg.songSeq, phase: msg.phase, text: msg.text
+    });
+    return;
+  }
   if (msg.type === 'party.state' && msg.targetPlayerId) {
     room.players.get(String(msg.targetPlayerId))?.conn?.sendJson({...msg,protocol:protocolVersion});
     return;
