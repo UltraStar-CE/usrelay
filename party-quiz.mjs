@@ -1,3 +1,5 @@
+import {maxPartyParticipants} from './party-formation.mjs';
+
 const allowedFields = ['artist', 'title'];
 const validId = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(value);
 
@@ -25,7 +27,7 @@ export class PartyQuiz {
       const fields = Array.isArray(message.fields) ? [...new Set(message.fields)] : [];
       const ids = message.eligiblePlayerIds;
       if (!fields.length || fields.some(field => !allowedFields.includes(field)) ||
-          !Array.isArray(ids) || ids.length > 24 || !ids.every(validId) ||
+          !Array.isArray(ids) || ids.length > maxPartyParticipants || !ids.every(validId) ||
           !Number.isInteger(message.remainingMs) || message.remainingMs < 1 || message.remainingMs > 60000) return false;
       if (!this.phase) {
         if (this.previous.has(quizId) || this.previous.size >= 1024) return false;

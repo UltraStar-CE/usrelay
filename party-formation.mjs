@@ -1,3 +1,7 @@
+export const maxTeamSize = 24;
+export const maxTeams = 24;
+export const maxPartyParticipants = maxTeamSize * maxTeams;
+
 const validId = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(value);
 const limit = (value, upper) => Number.isInteger(value) && value >= 2 && value <= upper;
 const named = value => typeof value === 'string' && value.trim().length >= 1 &&
@@ -19,9 +23,9 @@ export class PartyFormation {
   }
 
   static open(message) {
-    if (!validId(message.lobbyId) || !limit(message.maxTeams,24) ||
-        !limit(message.maxParticipants,24 * 24) || !Number.isInteger(message.maxPlayersPerTeam) ||
-        message.maxPlayersPerTeam < 1 || message.maxPlayersPerTeam > 24) return null;
+    if (!validId(message.lobbyId) || !limit(message.maxTeams,maxTeams) ||
+        !limit(message.maxParticipants,maxPartyParticipants) || !Number.isInteger(message.maxPlayersPerTeam) ||
+        message.maxPlayersPerTeam < 1 || message.maxPlayersPerTeam > maxTeamSize) return null;
     return new PartyFormation(message);
   }
 

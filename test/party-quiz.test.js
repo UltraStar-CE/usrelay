@@ -6,6 +6,17 @@ import {createPartyQuiz} from '../public/party-quiz.js';
 const open = {quizId:'song-1',phase:'open',fields:['artist','title'],
   eligiblePlayerIds:['alice','bob'],remainingMs:60000};
 
+test('quiz enrollment includes everyone on several full teams', () => {
+  const quiz = new PartyQuiz();
+  const entrants = Array.from({length:72}, (_, i) => `participant-${i}`);
+  assert(quiz.state({...open, eligiblePlayerIds:entrants}));
+  for (const id of entrants) assert(quiz.view(id).eligible);
+  assert.equal(quiz.view('spectator').eligible, false);
+  assert(quiz.guess(entrants[71], {quizId:open.quizId, requestId:'last', fields:{title:'guess'}}));
+  const oversized = Array.from({length:577}, (_, i) => `participant-${i}`);
+  assert.equal(new PartyQuiz().state({...open, eligiblePlayerIds:oversized}), false);
+});
+
 test('quiz entry deadline is server-monotonic, immutable and independent per identity', () => {
   let now = 220;
   const quiz = new PartyQuiz(() => now);
