@@ -510,6 +510,7 @@ function createRoom(hostConn, hello, webApp, companionViews) {
   hostConn.hostToken = hostToken;
   hostConn.sendJson({
     type: 'room.created',
+    partyQuizV1: true,
     companionViews: roomViews(room),
     protocol: protocolVersion,
     roomId,
@@ -594,6 +595,7 @@ function resumeRoom(hostConn, hello, webApp, companionViews) {
   if (companionViews) updateCompanionViews(room, companionViews);
   hostConn.sendJson({
     type: 'room.resumed',
+    partyQuizV1: true,
     companionViews: roomViews(room),
     protocol: protocolVersion,
     roomId: room.roomId,
@@ -1465,7 +1467,12 @@ function handleHostMessage(conn, msg) {
   if (msg.type === 'party.quiz.state') {
     if (conn !== room.host) return;
     room.quiz ||= new PartyQuiz();
-    if (!room.quiz.state(msg)) return;
+    const accepted = room.quiz.state(msg);
+    const ack = () => {
+      if (validPartyRequestId(msg.quizId) && ['open','closed','reveal','clear'].includes(msg.phase))
+        conn.sendJson({type:'party.quiz.ack',protocol:protocolVersion,quizId:msg.quizId,phase:msg.phase,accepted});
+    };
+    if (!accepted) { ack(); return; }
     if (room.quiz.sealed) {
       for (const key of ['lastApiState','lastSongStarted','lastSongLyrics','lastScreenInfo',
         'lastSongSelectState','lastSongLibraryProgress','lastCatalogManifest','lastContinuousState']) room[key] = null;
@@ -1477,6 +1484,7 @@ function handleHostMessage(conn, msg) {
     }
     for (const player of room.players.values())
       player.conn?.sendJson({...room.quiz.view(player.playerId), protocol:protocolVersion});
+    ack();
     return;
   }
   if (msg.type === 'party.quiz.result') {

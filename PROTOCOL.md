@@ -84,6 +84,11 @@ The native game remains responsible for pitch, scoring and timing.
 
 ### Private Party quizzes
 
+Host room creation and resume advertise support with `partyQuizV1: true`.
+The relay returns `party.quiz.ack` with `quizId`, `phase`, and
+`accepted` after applying the current phase. The host keeps clue
+metadata hidden until it receives an accepted open acknowledgement.
+
 The host opens a quiz by sending `party.quiz.state` with a unique, opaque
 `quizId`, `phase: "open"`, `fields` (artist, title, or both), eligible
 stable `eligiblePlayerIds`, and `remainingMs` (1-60000). The host sends open

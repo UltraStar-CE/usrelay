@@ -33,7 +33,10 @@ export class PartyQuiz {
         this.deadline = Math.min(this.deadline, this.clock() + message.remainingMs);
       }
     } else {
-      if (this.id !== quizId || !this.phase) return false;
+      if (this.id !== quizId) return false;
+      if (phase === 'clear' && !this.phase) return this.previous.has(quizId);
+      if (!this.phase) return false;
+      if (phase === this.phase) return true;
       if (phase === 'clear') {
         this.phase = undefined;
         this.entries.clear();
@@ -43,7 +46,6 @@ export class PartyQuiz {
       }
       if (phase === 'closed' && this.phase !== 'open') return false;
       if (phase === 'reveal') {
-        if (this.phase === 'reveal') return false;
         this.answer = Object.fromEntries(allowedFields.filter(field =>
           typeof message.answer?.[field] === 'string').map(field => [field, message.answer[field].slice(0,240)]));
       }
