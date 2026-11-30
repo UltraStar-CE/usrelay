@@ -98,7 +98,7 @@ export function createPartyFormation({panel, identity, send, canUseMic, canJoin 
     const oldRename = rename.value;
     choice.replaceChildren(option('Choose your team',''), ...view.teams.map(team => option(team.name,team.id)));
     rename.replaceChildren(option('New team',''), ...view.teams.map(team => option(team.name,team.id)));
-    rename.value = view.teams.some(team => team.id === oldRename) ? oldRename : '';
+    rename.value = !view.betweenRounds && view.teams.some(team => team.id === oldRename) ? oldRename : '';
     choice.value = mine?.teamId || '';
     mic.checked = mine?.phoneMic || (!mine && mic.checked);
     join.hidden = view.status === 'ready' || !canJoin || Boolean(mine && !mine.spectator);
@@ -112,7 +112,8 @@ export function createPartyFormation({panel, identity, send, canUseMic, canJoin 
     mic.disabled = !enabled;
     organizer.hidden = view.status === 'ready' || !hosting;
     saveName.disabled = !enabled;
-    saveName.hidden = rename.closest('label').hidden = name.closest('label').hidden = Boolean(view.betweenRounds);
+    rename.closest('label').hidden = Boolean(view.betweenRounds);
+    saveName.hidden = name.closest('label').hidden = Boolean(view.betweenRounds && !view.allowNewTeams);
     settings.hidden = !view.roundSchema;
     if (view.roundSchema) {
       preferences.hidden = Boolean(view.betweenRounds);

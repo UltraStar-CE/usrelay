@@ -130,7 +130,9 @@ Between completed rounds a game that sees `partyRosterEditV1` can open
 a separate formation with `betweenRounds:{organizer,teams:[{id,name,
 localCount,players:[{playerId,phoneMic}]}]}`. The relay seeds the lobby
 from those teams and checks phone members against the active room. Team
-IDs and names stay fixed. Phone members can change their teams, choose
+IDs and names of existing teams stay fixed. When the game sets
+`betweenRounds.allowNewTeams` to true, the organizer can create teams with fresh
+IDs. Ready omits empty teams. Phone members can change their teams, choose
 spectator, or join the next round; the organizer can remove a
 disconnected member with `party.formation.remove` and `targetPlayerId`.
 The Ready draft flags `betweenRounds:true`, includes local-only singers
