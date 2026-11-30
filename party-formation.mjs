@@ -1,3 +1,5 @@
+import {randomUUID} from 'node:crypto';
+
 export const maxTeamSize = 24;
 export const maxTeams = 24;
 export const maxPartyParticipants = maxTeamSize * maxTeams;
@@ -118,6 +120,7 @@ export class PartyFormation {
     if (used.size + this.teams.reduce((sum,team) => sum + team.localCount,0) > this.maxParticipants)
       return false;
     this.betweenRounds = true;
+    this.allowNewTeams = seed.allowNewTeams === true;
     const organizer = players.get(seed.organizer);
     if (organizer?.conn && !organizer.conn.closed) {
       if (!this.members.has(seed.organizer))
@@ -132,6 +135,7 @@ export class PartyFormation {
   snapshot(players) {
     return {type:'party.formation.state',lobbyId:this.id,revision:this.revision,
       ...(this.betweenRounds && {betweenRounds:true}),
+      ...(this.allowNewTeams && {allowNewTeams:true}),
       ...(this.roundSchema && {roundSchema:this.roundSchema, roundDefaults:{...this.roundDefaults}}),
       hostPlayerId:this.hostPlayerId,status:this.status,maxTeams:this.maxTeams,maxParticipants:this.maxParticipants,
       maxPlayersPerTeam:this.maxPlayersPerTeam,teams:this.teams.map(team => ({...team})),
@@ -201,7 +205,7 @@ export class PartyFormation {
       if (!this.remove(message.targetPlayerId,players)) return {reason:'unknown_player'};
       return {};
     } else if (action === 'party.formation.name') {
-      if (this.betweenRounds) return {reason:'teams_fixed'};
+      if (this.betweenRounds && (!this.allowNewTeams || message.teamId)) return {reason:'teams_fixed'};
       if (!isHost) return {reason:'organizer_required'};
       if (!named(message.name)) return {reason:'invalid_name'};
       const name = message.name.trim();
@@ -212,8 +216,14 @@ export class PartyFormation {
         if (!team) return {reason:'unknown_team'};
         team.name = name;
       } else {
-        if (this.teams.length >= this.maxTeams) return {reason:'team_limit'};
-        this.teams.push({id:'team-' + this.nextTeam++,name});
+        if (this.teams.length >= this.maxTeams) {
+          const occupied = new Set([...this.members.values()].map(member => member.teamId));
+          const vacant = this.teams.findIndex(team => !team.localCount && !occupied.has(team.id));
+          if (!this.allowNewTeams || vacant < 0) return {reason:'team_limit'};
+          this.teams.splice(vacant,1);
+        }
+        const id = this.betweenRounds ? 'party-' + randomUUID() : 'team-' + this.nextTeam++;
+        this.teams.push({id,name,...(this.betweenRounds && {localCount:0})});
       }
     } else if (action === 'party.formation.option') {
       if (!isHost) return {reason:'organizer_required'};

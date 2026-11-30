@@ -40,3 +40,27 @@ test('between-round roster seeds stable teams, protects local seats, and retires
   assert.equal(formation.result({lobbyId:'intermission',requestId:'ready',accepted:true}),'a');
   assert.deepEqual(formation.snapshot(players).teams.map(team=>team.id),['blue','red']);
 });
+
+test('a new team can replace a deserted team without inheriting its standings', () => {
+  const alice = {playerId:'a',role:'singer',conn:{},name:'Alice'};
+  const bob = {...alice,playerId:'b',name:'Bob'};
+  const players = new Map([['a',alice],['b',bob]]);
+  const formation = PartyFormation.open({lobbyId:'edit',maxTeams:2,maxPlayersPerTeam:2,maxParticipants:4,
+    betweenRounds:{organizer:'a',allowNewTeams:true,teams:[
+      {id:'old-a',name:'Blue',localCount:0,players:[{playerId:'a',phoneMic:true}]},
+      {id:'old-b',name:'Gold',localCount:0,players:[{playerId:'b',phoneMic:false}]}
+    ]}},players);
+  const act = (who,what,fields={}) => formation.apply(who,{type:'party.formation.'+what,
+    lobbyId:'edit',revision:formation.revision,requestId:'next',...fields},players);
+  assert.equal(formation.snapshot(players).allowNewTeams,true);
+  assert.equal(act(alice,'name',{name:'Green'}).reason,'team_limit');
+  assert.deepEqual(act(bob,'team',{teamId:''}),{});
+  assert.equal(act(bob,'name',{name:'Green'}).reason,'organizer_required');
+  assert.deepEqual(act(alice,'name',{name:'Green'}),{});
+  const green = formation.teams.find(team=>team.name==='Green');
+  assert.match(green.id,/^party-/);
+  assert.deepEqual(act(bob,'team',{teamId:green.id}),{});
+  const {draft} = act(alice,'ready');
+  assert.deepEqual(draft.teams.map(team=>team.id),['old-a',green.id]);
+  assert.deepEqual(draft.teams[1].players,[{playerId:'b',name:'Bob',phoneMic:false}]);
+});
