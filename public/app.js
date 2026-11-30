@@ -3,6 +3,7 @@ import {createMicGestures} from './mic-gestures.js';
 import {createSongWishes} from './song-wishes.js';
 import {createPerformanceRequests} from './performance-requests.js';
 import {createPartySeats} from './party-seats.js';
+import {createPartyAudience} from './party-audience.js';
 import {createPartyQuiz} from './party-quiz.js';
 import {createPartyFormation} from './party-formation.js';
 import {createRadioDisplay} from './radio-display.js';
@@ -5305,12 +5306,14 @@ const performanceRequests = createPerformanceRequests({document,storage:localSto
 state.partySeats = radioView ? null : createPartySeats({
   panel:document.getElementById('partySeats'), identity:()=>state, send:sendRelay
 });
+state.partyAudience = createPartyAudience({panel:document.getElementById('partyAudience'), send:sendRelay});
 state.partyQuiz = createPartyQuiz({panel:document.getElementById('partyQuiz'), send:sendRelay,
   onSeal:() => { stopPhonePreview(); stopDeviceMusic(); }});
 state.partyFormation = createPartyFormation({panel:document.getElementById('partyFormation'),
   identity:()=>state, send:sendRelay, canJoin:!radioView, canUseMic:!radioView});
 
 async function handleMessage(message) {
+  if (state.partyAudience?.handle(message)) return;
   if (state.partyQuiz?.handle(message)) return;
   if (state.partyFormation?.handle(message)) return;
   if (state.partySeats?.handle(message)) return;
@@ -5343,6 +5346,7 @@ async function handleMessage(message) {
 
   if (message.type === 'client.joined') {
     state.partySeats?.reset();
+    state.partyAudience?.reset();
     state.partyQuiz?.reset();
     state.partyFormation?.reset();
     const recoveredTransport = Boolean(state.relayRecovering);

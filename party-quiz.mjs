@@ -57,6 +57,7 @@ export class PartyQuiz {
       }
       if (phase === 'closed' && this.phase !== 'open') return false;
       if (phase === 'reveal') {
+        if (this.phase !== 'closed' && (this.phase !== 'open' || this.clock() < this.deadline)) return false;
         this.answer = Object.fromEntries(allowedFields.filter(field =>
           typeof message.answer?.[field] === 'string').map(field => [field, message.answer[field].slice(0,240)]));
       }

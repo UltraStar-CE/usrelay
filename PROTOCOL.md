@@ -175,3 +175,25 @@ catalog/performance identity. They belong in usrelay, not a new HTTP server in
 USCE. Browser-only singing needs a shared parser/scoring engine or an explicitly
 defined headless native host; it cannot infer authoritative scores in this relay.
 No music acquisition, external catalog or USDB/download API is provided.
+
+### Audience rounds and reactions
+
+Rooms advertise `partyAudienceV1` to the game. The game opens one window at a
+time using `party.audience.state` with `phase: "open"`, an opaque `id`, a
+`kind` (`vote`, `tap`, `reaction`, or `challenge`), team or singer labels in
+`targets`, the performing phone IDs in `performing`, and `durationMs`.
+The relay starts its own deadline and freezes spectator eligibility by stable
+room identity, with independent limits for ballots, taps, and reactions.
+
+Phones render their private `party.audience.state` window if eligible.
+They submit `party.audience.action` with the exact window ID, zero-based
+`target`, increasing `sequence`, and (for a reaction) `reaction` equal to
+`heart`, `thumb`, or `clap`. Reconnecting keeps the same ballot and limits.
+Vote and challenge attempts receive a private `party.audience.ack`.
+
+The game receives cumulative `party.audience.result` counts and short reaction
+bursts. The relay closes on its deadline or on a matching native close and
+sends `closed: true`; phone windows clear without revealing other ballots.
+Audience Choice and Rapid Tap are separate results. The game decides whether
+a challenge trigger reached the targeted lyric phrase in time. Host loss
+closes the active window rather than replaying it on takeover.

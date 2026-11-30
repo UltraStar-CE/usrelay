@@ -185,6 +185,10 @@ test('backing choir cues reach only the designated participant in the same room'
   singing.send({...cue, text:'Wrong sender'});
   host.send({...cue, text:'Sing the chorus'});
   assert.equal((await waiting.read('party.cue')).text, 'Sing the chorus');
+  host.send({...cue, text:'Sing the scored chorus', scored:true, team:'Blue'});
+  const scored = await waiting.read('party.cue', message => message.text === 'Sing the scored chorus');
+  assert.equal(scored.scored,true);
+  assert.equal(scored.team,'Blue');
   host.send({type:'party.seats', revision:4, seats:[]});
   await singing.read('party.seats', message => message.revision === 4);
   assert.equal(singing.messages.some(message => message.type === 'party.cue'), false);
@@ -349,3 +353,74 @@ for (const interruption of ['closed', 'takeover', 'heartbeat']) {
     assert.equal((await resumed.read('party.quiz.guess')).playerId, identity.playerId);
   });
 }
+test('native audience windows authenticate ballots, retain reconnect votes and seal on time', {timeout:10000}, async t => {
+  const {open, createRoom, phone} = await startRelay(t);
+  const {host, room} = await createRoom();
+  assert.equal(room.partyAudienceV1,true);
+  const {client:singer, identity:performer} = await phone(room,'Singer',1);
+  const {client:first, identity:one} = await phone(room,'First');
+  const {client:second} = await phone(room,'Second');
+  const state = {type:'party.audience.state',phase:'open',kind:'vote',targets:['Blue','Gold'],
+    performing:[performer.playerId]};
+  host.send({...state,id:'vote-16',durationMs:750});
+  const visible = await first.read('party.audience.state', m => m.id === 'vote-16');
+  assert.equal(visible.eligible,true);
+  assert.equal(visible.remainingMs > 0,true);
+  assert.equal((await singer.read('party.audience.state')).eligible,false);
+  const ballot = {type:'party.audience.action',id:'vote-16',target:0,sequence:1};
+  singer.send({...ballot,playerId:one.playerId});
+  await singer.read('party.audience.ack', m => !m.accepted);
+  first.send(ballot);
+  await first.read('party.audience.ack', m => m.accepted);
+  second.send({...ballot,target:1});
+  await second.read('party.audience.ack', m => m.accepted);
+  const resumed = await open('client');
+  resumed.send({type:'client.join',displayCode:room.displayCode,name:one.name,
+    playerId:one.playerId,playerToken:one.playerToken});
+  assert.equal((await resumed.read('party.audience.state', m => m.id === 'vote-16')).voted,true);
+  resumed.send({...ballot,target:1,sequence:2});
+  await resumed.read('party.audience.ack', m => !m.accepted);
+  const sealed = await host.read('party.audience.result', m => m.id === 'vote-16' && m.closed);
+  assert.deepEqual(sealed.counts,[1,1]);
+  assert.equal((await second.read('party.audience.state', m => m.id === 'vote-16' && !m.remainingMs)).remainingMs,0);
+  host.send({...state,id:'vote-17',durationMs:120});
+  await second.read('party.audience.state', m => m.id === 'vote-17');
+  second.send({...ballot,sequence:2}); // delayed previous round
+  const noVotes = await host.read('party.audience.result', m => m.id === 'vote-17' && m.closed);
+  assert.deepEqual(noVotes.counts,[0,0]);
+
+  const empty = await createRoom();
+  empty.host.send({...state,id:'vote-empty',durationMs:100});
+  assert.deepEqual((await empty.host.read('party.audience.result', m => m.closed)).counts,[0,0]);
+});
+
+test('declared audience targets, reaction bursts and phrase boundaries stay scoped to their windows', {timeout:10000}, async t => {
+  const {createRoom, phone} = await startRelay(t);
+  const {host, room} = await createRoom();
+  const {client} = await phone(room,'Spectator');
+  const start = {type:'party.audience.state',phase:'open',durationMs:1000,targets:['Alex']};
+  const act = {type:'party.audience.action',target:0};
+  host.send({...start,id:'song-1',kind:'reaction'});
+  await client.read('party.audience.state', m => m.id === 'song-1');
+  client.send({...act,id:'song-1',sequence:1,reaction:'clap'});
+  client.send({...act,id:'song-1',sequence:2,reaction:'thumb'});
+  const received = await host.read('party.audience.result', m => m.id === 'song-1');
+  assert.deepEqual(received.counts,[1]);
+  assert.deepEqual(received.burst,{clap:1});
+  host.send({type:'party.audience.state',phase:'close',id:'song-1'});
+  await client.read('party.audience.state', m => m.id === 'song-1' && !m.remainingMs);
+
+  host.send({...start,id:'phrase-1',kind:'challenge',targets:['Hide lyrics']});
+  await client.read('party.audience.state', m => m.id === 'phrase-1');
+  client.send({...act,id:'song-1',sequence:3,reaction:'clap'});
+  client.send({...act,id:'phrase-1',sequence:3});
+  await client.read('party.audience.ack', m => m.id === 'phrase-1' && m.accepted);
+  assert.deepEqual((await host.read('party.audience.result', m => m.id === 'phrase-1')).counts,[1]);
+  host.send({type:'party.audience.state',phase:'close',id:'phrase-1'});
+  await client.read('party.audience.state', m => m.id === 'phrase-1' && !m.remainingMs);
+
+  host.send({...start,id:'phrase-2',durationMs:120,kind:'challenge',targets:['Hide lyrics']});
+  await client.read('party.audience.state', m => m.id === 'phrase-2');
+  client.send({...act,id:'phrase-1',sequence:4});
+  assert.deepEqual((await host.read('party.audience.result', m => m.id === 'phrase-2')).counts,[0]);
+});

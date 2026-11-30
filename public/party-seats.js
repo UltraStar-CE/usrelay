@@ -14,13 +14,19 @@ export function createPartySeats({panel, identity, send}) {
   const mic = panel.querySelector('input');
   const button = panel.querySelector('button');
   const status = panel.querySelector('[role=status]');
-  const choir = panel.querySelector('[data-choir-opt-in]');
+  const choir = panel.ownerDocument?.querySelector?.('[data-choir-opt-in]') ??
+    panel.querySelector('[data-choir-opt-in]');
   const cue = panel.ownerDocument?.getElementById('partyChoirCue');
   let songSeq = 0;
-  function clearCue() {
-    if (cue) { cue.hidden = true; cue.textContent = ''; }
+  let activeCue, paused;
+  function renderCue() {
+    if (!cue) return;
+    const shown = activeCue && !paused && (activeCue.scored || choir?.checked);
+    cue.hidden = !shown;
+    cue.textContent = !shown ? '' : activeCue.team
+      ? `${activeCue.team} · Mic ready · ${activeCue.text}` : activeCue.text;
   }
-  choir?.addEventListener('change', clearCue);
+  choir?.addEventListener('change', renderCue);
   let roster;
   let pending;
   let timeout;
@@ -79,23 +85,26 @@ export function createPartySeats({panel, identity, send}) {
 
   return {
     handle(message) {
-      if (message.type === 'song.started' || message.type === 'song.resumed') {
+      if (message.type === 'song.started' || message.type === 'song.resumed' ||
+          (message.type === 'game.state' && message.state === 'singing')) {
+        if (message.type === 'song.started' || songSeq !== message.songSeq) activeCue = undefined;
         songSeq = message.songSeq;
-        clearCue();
-      } else if (['song.paused', 'song.ended', 'audio.stop'].includes(message.type) ||
-                 (message.type === 'game.state' && message.state !== 'singing')) {
+        paused = false;
+        renderCue();
+      } else if (message.type === 'song.paused' ||
+                 (message.type === 'game.state' && message.state === 'paused')) {
+        paused = true;
+        renderCue();
+      } else if (['song.ended', 'audio.stop'].includes(message.type) || message.type === 'game.state') {
         songSeq = 0;
-        clearCue();
-      } else if (message.type === 'game.state' && message.state === 'singing') {
-        songSeq = message.songSeq;
+        activeCue = undefined;
+        renderCue();
       }
       if (message.type === 'party.cue') {
-        if (message.songSeq === songSeq && songSeq > 0 && choir?.checked && cue) {
-          if (message.phase === 'clear') clearCue();
-          else if (message.phase === 'ready' || message.phase === 'sing') {
-            cue.textContent = message.text;
-            cue.hidden = false;
-          }
+        if (message.songSeq === songSeq && songSeq > 0) {
+          if (message.phase === 'clear') activeCue = undefined;
+          else if (message.phase === 'ready' || message.phase === 'sing') activeCue = message;
+          renderCue();
         }
         return true;
       }
@@ -121,7 +130,9 @@ export function createPartySeats({panel, identity, send}) {
     },
     reset() {
       songSeq = 0;
-      clearCue();
+      activeCue = undefined;
+      paused = false;
+      renderCue();
       finishRequest();
       roster = null;
       mic.checked = false;
