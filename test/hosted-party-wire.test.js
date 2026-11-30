@@ -56,6 +56,15 @@ test('live cheer includes singers and late Radio joins, expires support and remo
  host.send({...window,phase:'close'});
  assert.equal((await singer.read(isWindow)).remainingMs,0);
  assert.deepEqual((await result(m=>m.closed)).counts,[0,0]);
+
+ const reactionId='song-reactions';
+ host.send({...window,id:reactionId,kind:'reaction',phase:'open',targets:['Blue','Gold'],
+   performing:[singer.player.playerId],durationMs:600000});
+ assert.equal((await singer.read(m=>m.id===reactionId)).eligible,true);
+ singer.send({...cheer,id:reactionId});
+ const reaction=await host.read(m=>m.type==='party.audience.result'&&m.id===reactionId);
+ assert.deepEqual(reaction.burst,{heart:1});
+ assert.deepEqual(reaction.bursts,[{target:1,reaction:'heart',count:1}]);
 });
 
 test('native room hosts Party votes, continuous playback and roster changes without local bridge',{timeout:8000},async t=>{

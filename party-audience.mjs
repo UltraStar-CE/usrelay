@@ -1,6 +1,7 @@
 const kinds = new Set(['vote', 'tap', 'reaction', 'challenge', 'cheer']);
 const reactions = new Set(['heart', 'thumb', 'clap']);
 const cheerSupportMs = 4000;
+export const hasReactionControls = kind => kind === 'reaction' || kind === 'cheer';
 
 // The game chooses the targets and owns the round. The relay owns the phone
 // window, per-connection authority, and aggregates sent to the game.
@@ -19,10 +20,8 @@ export class PartyAudience {
     if (id === this.id) return false;
     Object.assign(this, {id, kind, targets, end:this.now() + durationMs, spectators:new Set(spectators),
       counts:targets.map(() => 0), last:new Map(), requests:new Map(), burst:{}});
-    if (kind === 'cheer') {
-      this.supporters = new Map();
-      this.cheerBursts = targets.map(() => new Map());
-    }
+    this.supporters = kind === 'cheer' ? new Map() : null;
+    this.targetBursts = hasReactionControls(kind) ? targets.map(() => new Map()) : null;
     return true;
   }
 
@@ -34,12 +33,12 @@ export class PartyAudience {
       voted:['vote', 'challenge'].includes(this.kind) && this.last.has(playerId)};
   }
 
-  setCheerEligibility(playerId, eligible) {
-    if (this.kind !== 'cheer' || this.spectators.has(playerId) === eligible) return false;
+  setReactionEligibility(playerId, eligible) {
+    if (!hasReactionControls(this.kind) || this.spectators.has(playerId) === eligible) return false;
     if (eligible) this.spectators.add(playerId);
     else {
       this.spectators.delete(playerId);
-      this.supporters.delete(playerId);
+      this.supporters?.delete(playerId);
     }
     return true;
   }
@@ -54,17 +53,19 @@ export class PartyAudience {
     if (id !== this.id || !this.remaining() || !this.spectators.has(playerId) ||
         !Number.isSafeInteger(sequence) || sequence <= (this.requests.get(playerId) || 0) ||
         !Number.isInteger(target) || target < 0 || target >= this.targets.length ||
-        (['reaction', 'cheer'].includes(this.kind) && !reactions.has(reaction))) return false;
+        (this.targetBursts && !reactions.has(reaction))) return false;
     this.requests.set(playerId, sequence);
     const last = this.last.get(playerId);
     const single = ['vote', 'challenge'].includes(this.kind);
     const now = this.now();
     if (last !== undefined && (single || now - last < (['tap', 'cheer'].includes(this.kind) ? 160 : 550))) return false;
     this.last.set(playerId, now);
+    if (this.targetBursts) {
+      const burst = this.targetBursts[target];
+      burst.set(reaction, (burst.get(reaction) || 0) + 1);
+    }
     if (this.kind === 'cheer') {
       this.supporters.set(playerId, {target, expires:now + cheerSupportMs});
-      const burst = this.cheerBursts[target];
-      burst.set(reaction, (burst.get(reaction) || 0) + 1);
       return true;
     }
     this.counts[target]++;
@@ -73,6 +74,11 @@ export class PartyAudience {
   }
 
   result(closed = false) {
+    const bursts = this.targetBursts?.flatMap((burst, target) => {
+      const entries = Array.from(burst, ([reaction, count]) => ({target, reaction, count}));
+      burst.clear();
+      return entries;
+    });
     if (this.kind === 'cheer') {
       const now = this.now();
       const counts = this.targets.map(() => 0);
@@ -80,16 +86,13 @@ export class PartyAudience {
         if (expires <= now || closed) this.supporters.delete(playerId);
         else counts[target]++;
       }
-      const bursts = this.cheerBursts.flatMap((burst, target) => {
-        const entries = Array.from(burst, ([reaction, count]) => ({target, reaction, count}));
-        burst.clear();
-        return entries;
-      });
       return {type:'party.audience.result', id:this.id, kind:this.kind, counts,
         eligibleCount:this.spectators.size, bursts, closed};
     }
     const burst = this.burst;
     this.burst = {};
-    return {type:'party.audience.result', id:this.id, kind:this.kind, counts:[...this.counts], burst, closed};
+    const result = {type:'party.audience.result', id:this.id, kind:this.kind, counts:[...this.counts], burst, closed};
+    if (bursts) result.bursts = bursts;
+    return result;
   }
 }

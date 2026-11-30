@@ -1,5 +1,5 @@
 import {relayCommands, companionContract} from './companion-contract.mjs';
-import {PartyAudience} from './party-audience.mjs';
+import {PartyAudience, hasReactionControls} from './party-audience.mjs';
 import {PartyQuiz} from './party-quiz.mjs';
 import {PartyFormation} from './party-formation.mjs';
 import {SongWishes} from './song-wishes.mjs';
@@ -590,7 +590,7 @@ function closeAudience(room, notifyHost = false) {
     room.host?.sendJson({...audience.result(true), protocol:protocolVersion});
 }
 
-function canCheer(player) {
+function canReact(player) {
   return Boolean(player.conn && !player.conn.closed && player.companionView !== 'catalog');
 }
 
@@ -608,8 +608,9 @@ function sendCheerResult(room) {
   room.host?.sendJson({...result, protocol:protocolVersion});
 }
 
-function updateCheerEligibility(room, player, eligible = canCheer(player)) {
-  if (room.audience?.setCheerEligibility(player.playerId, eligible)) sendCheerResult(room);
+function updateReactionEligibility(room, player, eligible = canReact(player)) {
+  const audience = room.audience;
+  if (audience?.setReactionEligibility(player.playerId, eligible) && audience.kind === 'cheer') sendCheerResult(room);
 }
 
 function handleHostAudience(room, msg) {
@@ -620,7 +621,7 @@ function handleHostAudience(room, msg) {
   if (msg.phase !== 'open' || room.quiz?.sealed || msg.id === room.lastAudienceId) return;
   const audience = new PartyAudience(() => performance.now());
   const performing = Array.isArray(msg.performing) ? new Set(msg.performing) : new Set();
-  const spectators = [...room.players.values()].filter(player => msg.kind === 'cheer' ? canCheer(player) :
+  const spectators = [...room.players.values()].filter(player => hasReactionControls(msg.kind) ? canReact(player) :
     !performing.has(player.playerId) && (player.role === 'spectator' || !(player.slot > 0) ||
       room.formation?.members.get(player.playerId)?.spectator)).map(player => player.playerId);
   if (!audience.open(msg,spectators)) return;
@@ -964,7 +965,7 @@ function removePlayerFromRoom(room, target, reason) {
   if (target.resumeTimer) clearTimeout(target.resumeTimer);
   target.resumeTimer = null;
   room.players.delete(target.playerId);
-  updateCheerEligibility(room, target, false);
+  updateReactionEligibility(room, target, false);
   if (room.formation?.remove(target.playerId, room.players)) broadcastFormation(room);
   if (room.controllerPlayerId === target.playerId) room.controllerPlayerId = null;
   refreshControllerPlayerId(room);
@@ -1941,7 +1942,7 @@ function handleClientJoin(conn, msg) {
       p2p: publicP2pConfig(room),
       resumed: true
     });
-    updateCheerEligibility(room, resumed);
+    updateReactionEligibility(room, resumed);
     if (room.audience) conn.sendJson({...room.audience.view(resumed.playerId), protocol:protocolVersion});
     if (room.quiz?.phase) conn.sendJson({...room.quiz.view(resumed.playerId), protocol:protocolVersion});
     sendSongRuntimeSnapshot(conn, room);
@@ -2024,8 +2025,8 @@ function handleClientJoin(conn, msg) {
     phoneThresholdV1: room.capabilities.includes('phoneThresholdV1'),
     p2p: publicP2pConfig(room)
   });
-  updateCheerEligibility(room, player);
-  if (room.audience?.kind === 'cheer')
+  updateReactionEligibility(room, player);
+  if (hasReactionControls(room.audience?.kind))
     conn.sendJson({...room.audience.view(player.playerId), protocol:protocolVersion});
   if (room.quiz?.phase) conn.sendJson({...room.quiz.view(player.playerId), protocol:protocolVersion});
   sendSongRuntimeSnapshot(conn, room);
@@ -3099,7 +3100,7 @@ class WebSocketConnection {
         return;
       }
       player.conn = null;
-      updateCheerEligibility(room, player, false);
+      updateReactionEligibility(room, player, false);
       if (room.formation) broadcastFormation(room);
       room.partySeatClaims.delete(player.playerId);
       room.hostedParty?.rosterChanged();
