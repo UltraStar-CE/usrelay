@@ -1418,6 +1418,10 @@ function resumeAfterGameReconnect() {
 
 function leaveClosedRoom(reason = 'Room closed') {
   cancelRelayRecovery();
+  state.partySeats?.reset();
+  state.partyAudience?.reset();
+  state.partyFormation?.reset();
+  state.partyQuiz?.reset();
   state.hostRecovering = false;
   renderHostRecoveryNotice();
   void stopMic();
@@ -5424,6 +5428,7 @@ async function handleMessage(message) {
   if (message.type === 'host.disconnected') {
     state.partySeats?.reset();
     state.partyAudience?.reset();
+    state.partyFormation?.reset();
     waitForGameReconnect();
     return;
   }
@@ -6017,6 +6022,7 @@ function connectAndJoin(displayCode, name, resume = null) {
     if (state.ws !== ws) return;
     state.partySeats?.reset();
     state.partyAudience?.reset();
+    state.partyFormation?.reset();
     apiRequests.disconnect();
     if (state.pageUnloading) {
       saveSessionForReload();

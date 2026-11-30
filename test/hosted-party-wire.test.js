@@ -11,7 +11,7 @@ function inbox(socket) {
  });
  return match=>{const i=queued.findIndex(match);return i>=0?Promise.resolve(queued.splice(i,1)[0]):new Promise(resolve=>waiting.push({match,resolve}));};
 }
-test('live cheer includes singers and late Radio joins, expires support and removes disconnected participants',{timeout:12000},async t=>{
+test('live cheer includes singers, Catalog and late Radio joins, and expires or removes support',{timeout:12000},async t=>{
  const reservation=net.createServer().listen(0,'127.0.0.1');await once(reservation,'listening');
  const port=reservation.address().port;await new Promise(resolve=>reservation.close(resolve));
  const server=spawn(process.execPath,['server.js'],{env:{...process.env,USDX_BIND:'127.0.0.1',USDX_PORT:String(port)},stdio:['ignore','pipe','pipe']});
@@ -39,20 +39,21 @@ test('live cheer includes singers and late Radio joins, expires support and remo
  const result=check=>host.read(m=>m.type==='party.audience.result'&&m.id===window.id&&check(m));
  host.send({...window,phase:'open',targets:['Blue','Gold'],performing:[singer.player.playerId],durationMs:86400000});
  assert.equal((await singer.read(isWindow)).eligible,true);
- assert.equal((await catalog.read(isWindow)).eligible,false);
- assert.deepEqual((await result(m=>m.eligibleCount===1)).counts,[0,0]);
+ assert.equal((await catalog.read(isWindow)).eligible,true);
+ assert.deepEqual((await result(m=>m.eligibleCount===2)).counts,[0,0]);
  const radio=await join('radio');
  assert.equal((await radio.read(isWindow)).eligible,true);
- assert.deepEqual((await result(m=>m.eligibleCount===2)).counts,[0,0]);
+ assert.deepEqual((await result(m=>m.eligibleCount===3)).counts,[0,0]);
  const cheer={type:'party.audience.action',id:window.id,target:1,reaction:'heart',sequence:1};
- catalog.send({...cheer,target:0});
  singer.send(cheer);
  assert.deepEqual((await result(m=>m.counts[1]===1)).bursts,[{target:1,reaction:'heart',count:1}]);
- radio.send({...cheer,target:0,reaction:'clap'});
- await result(m=>m.counts[0]===1);
+ catalog.send({...cheer,target:0,reaction:'clap'});
+ assert.deepEqual((await result(m=>m.counts[0]===1)).bursts,[{target:0,reaction:'clap',count:1}]);
+ radio.send({...cheer,target:0,reaction:'thumb'});
+ await result(m=>m.counts[0]===2);
  radio.socket.close();
- assert.deepEqual((await result(m=>m.eligibleCount===1&&m.counts[1]===1)).counts,[0,1]);
- await result(m=>m.eligibleCount===1&&m.counts[1]===0);
+ assert.deepEqual((await result(m=>m.eligibleCount===2&&m.counts[1]===1)).counts,[1,1]);
+ await result(m=>m.eligibleCount===2&&m.counts.every(count=>count===0));
  host.send({...window,phase:'close'});
  assert.equal((await singer.read(isWindow)).remainingMs,0);
  assert.deepEqual((await result(m=>m.closed)).counts,[0,0]);
