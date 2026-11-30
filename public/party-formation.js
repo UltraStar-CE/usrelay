@@ -5,6 +5,7 @@ const errors = {
   lobby_full:'The player limit has been reached.',
   spectator:'Join as a player to choose a team.',
   unknown_team:'That team is no longer available.',
+  round_roster_incompatible:'The remaining rounds need a different number of teams or singers.',
   teams_fixed:'Team names stay fixed between rounds.',
   player_connected:'That player has reconnected.',
   unknown_player:'That player is no longer in the roster.',
