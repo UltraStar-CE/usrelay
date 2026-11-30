@@ -22,6 +22,13 @@ const errors = {
   host_timeout:'The game did not respond. Try again.'
 };
 
+const preferenceKey = 'usce.party.organizerPreferences.v1';
+
+function preferencesFor(fields, saved) {
+  return Object.fromEntries(fields.filter(field => field.values.some(choice => choice.value === saved?.[field.key]))
+    .map(field => [field.key, saved[field.key]]));
+}
+
 export function createPartyFormation({panel, identity, send, canUseMic, canJoin = true}) {
   const title = panel.querySelector('h2');
   const role = panel.querySelector('[data-formation-role]');
@@ -40,7 +47,15 @@ export function createPartyFormation({panel, identity, send, canUseMic, canJoin 
   const heading = panel.ownerDocument.createElement('summary');
   const fields = panel.ownerDocument.createElement('div');
   fields.className = 'formation-round-options';
-  settings.append(heading, fields);
+  const savePreferences = panel.ownerDocument.createElement('button');
+  const applyPreferences = panel.ownerDocument.createElement('button');
+  savePreferences.type = applyPreferences.type = 'button';
+  savePreferences.textContent = 'Save preferences on this device';
+  applyPreferences.textContent = 'Apply saved preferences';
+  const preferences = panel.ownerDocument.createElement('div');
+  preferences.className = 'inline-actions';
+  preferences.append(savePreferences, applyPreferences);
+  settings.append(heading, fields, preferences);
   ready.before(settings);
   let view, pending, timer;
 
@@ -63,6 +78,14 @@ export function createPartyFormation({panel, identity, send, canUseMic, canJoin 
     item.value = id;
     return item;
   }
+  function readPreferences() {
+    try {
+      return JSON.parse(panel.ownerDocument.defaultView.localStorage.getItem(preferenceKey));
+    } catch {
+      return null;
+    }
+  }
+
   function paint() {
     panel.hidden = !view;
     panel.parentElement.classList.toggle('forming-party',Boolean(view));
@@ -92,8 +115,13 @@ export function createPartyFormation({panel, identity, send, canUseMic, canJoin 
     saveName.hidden = rename.closest('label').hidden = name.closest('label').hidden = Boolean(view.betweenRounds);
     settings.hidden = !view.roundSchema;
     if (view.roundSchema) {
+      preferences.hidden = Boolean(view.betweenRounds);
+      savePreferences.disabled = !enabled || !hosting;
+      applyPreferences.disabled = !enabled || !hosting ||
+        Object.keys(preferencesFor(view.roundSchema.options, readPreferences())).length === 0;
       heading.textContent = view.roundSchema.label;
-      fields.replaceChildren(...view.roundSchema.options.map(field => {
+      fields.replaceChildren(...view.roundSchema.options.filter(field =>
+        !field.activity || view.roundDefaults[field.activity] === 1).map(field => {
         const label = panel.ownerDocument.createElement('label');
         const select = panel.ownerDocument.createElement('select');
         select.append(...field.values.map(choice => option(choice.label, choice.value)));
@@ -172,6 +200,21 @@ export function createPartyFormation({panel, identity, send, canUseMic, canJoin 
   rename.addEventListener('change',() => { name.value = view?.teams.find(team=>team.id===rename.value)?.name || ''; });
   saveName.addEventListener('click',() => action('name',{teamId:rename.value,name:name.value}));
   ready.addEventListener('click',() => action('ready'));
+  savePreferences.addEventListener('click', () => {
+    if (!view?.roundSchema || view.betweenRounds || view.hostPlayerId !== identity().playerId || pending) return;
+    try {
+      panel.ownerDocument.defaultView.localStorage.setItem(preferenceKey, JSON.stringify(view.roundDefaults));
+      status.textContent = 'Party preferences saved on this device.';
+      paint();
+    } catch {
+      status.textContent = 'This browser could not save Party preferences.';
+    }
+  });
+  applyPreferences.addEventListener('click', () => {
+    if (!view?.roundSchema || view.betweenRounds || view.hostPlayerId !== identity().playerId || pending) return;
+    const values = preferencesFor(view.roundSchema.options, readPreferences());
+    if (Object.keys(values).length > 0) action('option', {values});
+  });
 
   return {reset,handle(message) {
     if (message.type === 'party.formation.state') {

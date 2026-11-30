@@ -3,6 +3,7 @@ import {createApiRequests} from '/api-requests.js';
 import {loadSongs} from '/song-query.js';
 import {renderCompanionViews} from '/companion-views.js';
 import {createPartySeats} from '/party-seats.js';
+import {createPartyAudience} from '/party-audience.js';
 import {createPartyQuiz} from '/party-quiz.js';
 import {createPartyFormation} from '/party-formation.js';
 const protocol = 1;
@@ -1632,11 +1633,13 @@ async function finishCatalogTransfer(message) {
 const partySeats = createPartySeats({
   panel:document.getElementById('partySeats'), identity:()=>state, send
 });
+const partyAudience = createPartyAudience({panel:document.getElementById('partyAudience'), send:send});
 const partyQuiz = createPartyQuiz({panel:document.getElementById('partyQuiz'), send, onSeal:stopPreview});
 const partyFormation = createPartyFormation({panel:document.getElementById('partyFormation'),
   identity:()=>state, send, canUseMic:false});
 
 async function handleMessage(message) {
+  if (partyAudience.handle(message)) return;
   if (partyQuiz.handle(message)) return;
   if (partyFormation.handle(message)) return;
   if (partySeats.handle(message)) return;
@@ -1646,6 +1649,7 @@ async function handleMessage(message) {
   }
   if (message.type === 'client.joined') {
     partySeats.reset();
+    partyAudience.reset();
     partyQuiz.reset();
     partyFormation.reset();
     renderCompanionViews(message.displayCode, message.companionViews, 'catalog');

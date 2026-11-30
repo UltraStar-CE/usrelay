@@ -32,7 +32,12 @@ test('organizer round defaults validate, preserve linked bounds and transfer wit
   assert.deepEqual(formation.snapshot(players).roundDefaults,{min:3000,max:4000,blind:0});
   assert.deepEqual(act(alice,'option',{key:'max',value:2000}),{});
   assert.deepEqual(formation.snapshot(players).roundDefaults,{min:1000,max:2000,blind:0});
-  assert.deepEqual(act(alice,'option',{key:'blind',value:3}),{});
+  assert.equal(act(bob,'option',{values:{blind:3}}).reason,'organizer_required');
+  assert.equal(act(alice,'option',{values:{min:3000,max:2000,blind:3}}).reason,'invalid_round_options');
+  assert.deepEqual(formation.snapshot(players).roundDefaults,{min:1000,max:2000,blind:0});
+  assert.deepEqual(act(alice,'option',{values:{min:3000,max:4000,blind:3}}),{});
+  assert.deepEqual(formation.snapshot(players).roundDefaults,{min:3000,max:4000,blind:3});
+  assert.deepEqual(act(alice,'option',{values:{min:1000,max:2000,blind:3}}),{});
   assert.equal(formation.transfer('b',players),true);
   assert.equal(act(alice,'option',{key:'blind',value:0}).reason,'organizer_required');
   assert.equal(act(bob,'option',{key:'blind',value:0,revision:formation.revision-1}).reason,'stale_roster');
@@ -50,4 +55,26 @@ test('older native lobbies still open without options and malformed range schema
   const malformed=structuredClone(schema);
   malformed.options[0].maximum='missing';
   assert.equal(open(malformed),null);
+});
+
+test('between-round roster edits can update the session reaction setting without round preferences', () => {
+  const alice = {playerId:'a',name:'Alice',conn:{}};
+  const bob = {playerId:'b',name:'Bob',conn:{}};
+  const players = new Map([['a',alice],['b',bob]]);
+  const roundSchema = {label:'Party settings',options:[
+    {key:'audience_reactions',label:'Audience reactions',default:0,values:[0,1].map(choice)},
+  ]};
+  const formation = PartyFormation.open({
+    lobbyId:'next', maxTeams:3, maxPlayersPerTeam:4, maxParticipants:12, roundSchema,
+    betweenRounds:{organizer:'a',teams:[
+      {id:'blue', name:'Blue', localCount:0, players:[{playerId:'a',phoneMic:true}]},
+      {id:'gold', name:'Gold', localCount:0, players:[{playerId:'b',phoneMic:true}]},
+    ]},
+  },players);
+  const act = (action, fields = {}) => formation.apply(alice,{
+    type:'party.formation.'+action,lobbyId:'next',revision:formation.revision,requestId:'next',...fields,
+  },players);
+  assert.equal(act('option',{values:{audience_reactions:1}}).reason,'invalid_round_options');
+  assert.deepEqual(act('option',{key:'audience_reactions',value:1}),{});
+  assert.deepEqual(act('ready').draft.roundDefaults,{audience_reactions:1});
 });

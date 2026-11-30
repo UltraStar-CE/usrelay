@@ -52,7 +52,7 @@ export function createPartyQuiz({panel, send, onSeal, clock = () => performance.
   form.addEventListener('input', paint);
   form.addEventListener('submit', event => {
     event.preventDefault();
-    if (!view || button.disabled) return;
+    if (!view || button.disabled || clock() >= deadline) return;
     const answers = {};
     for (const field of fields)
       if (!inputs[field].disabled && inputs[field].value.trim()) answers[field] = inputs[field].value.trim();
@@ -76,9 +76,9 @@ export function createPartyQuiz({panel, send, onSeal, clock = () => performance.
       return true;
     }
     if (message.type === 'party.quiz.result') {
-      if (view?.quizId === message.quizId && pending === message.requestId) {
-        pending = undefined;
-        view.lockedFields = message.lockedFields || [];
+      if (view?.quizId === message.quizId) {
+        if (pending === message.requestId) pending = undefined;
+        view.lockedFields = [...new Set([...view.lockedFields, ...(message.lockedFields || [])])];
         paint();
       }
       return true;

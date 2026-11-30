@@ -19,7 +19,8 @@ function roundSchema(schema) {
         new Set(option.values.map(choice => choice.value)).size !== option.values.length ||
         !option.values.some(choice => choice.value === option.default)) return null;
     options.set(option.key, {key:option.key, label:option.label, default:option.default,
-      values:option.values.map(({value,label}) => ({value,label})), ...(option.maximum && {maximum:option.maximum})});
+      values:option.values.map(({value,label}) => ({value,label})), ...(option.maximum && {maximum:option.maximum}),
+      ...(validId(option.activity) && {activity:option.activity})});
   }
   for (const option of options.values()) {
     if (option.maximum === undefined) continue;
@@ -50,6 +51,19 @@ function setRoundOption(schema, defaults, key, value) {
     }
   }
   defaults[key] = value;
+  return true;
+}
+
+function applyRoundPreferences(schema, defaults, values) {
+  if (!schema || !values || typeof values !== 'object' || Array.isArray(values)) return false;
+  const entries = Object.entries(values);
+  if (entries.length === 0 || entries.length > schema.options.length) return false;
+  const updated = {...defaults};
+  for (const [key, value] of entries)
+    if (!setRoundOption(schema, updated, key, value)) return false;
+  // An explicitly supplied field must survive linked-bound adjustments.
+  if (entries.some(([key, value]) => updated[key] !== value)) return false;
+  Object.assign(defaults, updated);
   return true;
 }
 
@@ -203,8 +217,10 @@ export class PartyFormation {
       }
     } else if (action === 'party.formation.option') {
       if (!isHost) return {reason:'organizer_required'};
-      if (!setRoundOption(this.roundSchema, this.roundDefaults, message.key, message.value))
-        return {reason:'invalid_round_options'};
+      const updated = message.values === undefined
+        ? setRoundOption(this.roundSchema, this.roundDefaults, message.key, message.value)
+        : !this.betweenRounds && applyRoundPreferences(this.roundSchema, this.roundDefaults, message.values);
+      if (!updated) return {reason:'invalid_round_options'};
     } else if (action === 'party.formation.ready') {
       if (!isHost) return {reason:'organizer_required'};
       for (const [playerId, member] of this.members) {

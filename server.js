@@ -1,4 +1,5 @@
 import {relayCommands, companionContract} from './companion-contract.mjs';
+import {PartyAudience} from './party-audience.mjs';
 import {PartyQuiz} from './party-quiz.mjs';
 import {PartyFormation} from './party-formation.mjs';
 import {SongWishes} from './song-wishes.mjs';
@@ -512,6 +513,7 @@ function createRoom(hostConn, hello, webApp, companionViews) {
   hostConn.sendJson({
     type: 'room.created',
     partyQuizV1: true,
+    partyAudienceV1: true,
     partyFormationV1: true,
     partyRosterEditV1: true,
     companionViews: roomViews(room),
@@ -575,7 +577,40 @@ function playerHeartbeatExpired(player, now = Date.now()) {
   return lastSeen > 0 && now - lastSeen >= playerHeartbeatTimeoutMs;
 }
 
+function closeAudience(room, notifyHost = false) {
+  const audience = room.audience;
+  if (!audience) return;
+  clearTimeout(audience.timer);
+  clearTimeout(audience.batchTimer);
+  room.audience = null;
+  broadcastPlayers(room,{type:'party.audience.state', protocol:protocolVersion, id:audience.id, remainingMs:0});
+  if (notifyHost)
+    room.host?.sendJson({...audience.result(true), protocol:protocolVersion});
+}
+
+function handleHostAudience(room, msg) {
+  if (msg.phase === 'close') {
+    if (room.audience?.id === msg.id) closeAudience(room,true);
+    return;
+  }
+  if (msg.phase !== 'open' || room.quiz?.sealed || msg.id === room.lastAudienceId) return;
+  const audience = new PartyAudience(() => performance.now());
+  const performing = Array.isArray(msg.performing) ? new Set(msg.performing) : new Set();
+  const spectators = [...room.players.values()].filter(player =>
+    !performing.has(player.playerId) && (player.role === 'spectator' || !(player.slot > 0) ||
+      room.formation?.members.get(player.playerId)?.spectator)).map(player => player.playerId);
+  if (!audience.open(msg,spectators)) return;
+  closeAudience(room);
+  room.audience = audience;
+  room.lastAudienceId = audience.id;
+  audience.timer = setTimeout(() => closeAudience(room,true), audience.remaining());
+  audience.timer.unref?.();
+  for (const player of room.players.values())
+    player.conn?.sendJson({...audience.view(player.playerId),protocol:protocolVersion});
+}
+
 function interruptQuiz(room) {
+  closeAudience(room);
   if (!room.quiz?.phase || room.quiz.interrupted) return;
   room.quiz.interrupt();
   for (const player of room.players.values())
@@ -608,6 +643,7 @@ function resumeRoom(hostConn, hello, webApp, companionViews) {
     type: 'room.resumed',
     ...(room.quiz?.interrupted && {interruptedQuizId:room.quiz.id}),
     partyQuizV1: true,
+    partyAudienceV1: true,
     partyFormationV1: true,
     partyRosterEditV1: true,
     companionViews: roomViews(room),
@@ -1482,6 +1518,10 @@ function handleHostMessage(conn, msg) {
     return;
   }
   room.lastSeenMs = Date.now();
+  if (msg.type === 'party.audience.state') {
+    handleHostAudience(room,msg);
+    return;
+  }
   if (['party.formation.open','party.formation.close','party.formation.transfer','party.formation.result'].includes(msg.type)) {
     if (conn === room.host) handleHostFormation(conn, room, msg);
     return;
@@ -1496,6 +1536,7 @@ function handleHostMessage(conn, msg) {
     };
     if (!accepted) { ack(); return; }
     if (room.quiz.sealed) {
+      closeAudience(room,true);
       for (const key of ['lastApiState','lastSongStarted','lastSongLyrics','lastScreenInfo',
         'lastSongSelectState','lastSongLibraryProgress','lastCatalogManifest','lastContinuousState']) room[key] = null;
       room.gameState = {type:'game.state', protocol:protocolVersion, state:'party_quiz',
@@ -1700,7 +1741,8 @@ function handleHostMessage(conn, msg) {
         !['ready', 'sing', 'clear'].includes(msg.phase) || typeof msg.text !== 'string' ||
         msg.text.length > 240) return;
     room.players.get(msg.targetPlayerId)?.conn?.sendJson({
-      type: 'party.cue', protocol: protocolVersion, songSeq: msg.songSeq, phase: msg.phase, text: msg.text
+      type: 'party.cue', protocol: protocolVersion, songSeq: msg.songSeq, phase: msg.phase, text: msg.text,
+      ...(msg.scored === true && {scored:true, team:typeof msg.team === 'string' ? msg.team.slice(0,128) : ''})
     });
     return;
   }
@@ -1870,6 +1912,7 @@ function handleClientJoin(conn, msg) {
       p2p: publicP2pConfig(room),
       resumed: true
     });
+    if (room.audience) conn.sendJson({...room.audience.view(resumed.playerId), protocol:protocolVersion});
     if (room.quiz?.phase) conn.sendJson({...room.quiz.view(resumed.playerId), protocol:protocolVersion});
     sendSongRuntimeSnapshot(conn, room);
     if (room.partySeats) conn.sendJson(room.partySeats);
@@ -2175,6 +2218,28 @@ async function handleClientMessage(conn, msg) {
   player.lastSeenMs = Date.now();
   if (['party.formation.join','party.formation.team','party.formation.name','party.formation.remove','party.formation.option','party.formation.ready'].includes(msg.type)) {
     handleClientFormation(conn,room,player,msg);
+    return;
+  }
+  if (msg.type === 'party.audience.action') {
+    const audience = room.audience;
+    if (!room.host || room.host.closed || player.conn !== conn || !audience || roomHostHeartbeatExpired(room)) return;
+    const accepted = audience.act(player.playerId,msg);
+    if (audience.kind === 'vote' || audience.kind === 'challenge')
+      conn.sendJson({type:'party.audience.ack',protocol:protocolVersion,id:msg.id,accepted});
+    if (accepted && audience.kind === 'challenge') {
+      // Relay the trigger promptly. The game accepts it only before the
+      // targeted phrase begins, even if a batch would arrive afterward.
+      room.host.sendJson({...audience.result(),protocol:protocolVersion});
+      return;
+    }
+    if (accepted && !audience.batchTimer) {
+      audience.batchTimer = setTimeout(() => {
+        audience.batchTimer = null;
+        if (room.audience === audience)
+          room.host?.sendJson({...audience.result(),protocol:protocolVersion});
+      }, 100);
+      audience.batchTimer.unref?.();
+    }
     return;
   }
   if (msg.type === 'party.quiz.guess') {

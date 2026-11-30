@@ -22,6 +22,8 @@ test('quiz entry deadline is server-monotonic, immutable and independent per ide
   const quiz = new PartyQuiz(() => now);
   assert(quiz.state({...open,answer:{title:'secret'}}));
   assert.equal(quiz.view('alice').answer, undefined);
+  assert.equal(quiz.state({quizId:'song-1',phase:'reveal',answer:{title:'secret'}}), false);
+  assert.equal(quiz.view('alice').answer, undefined);
   assert.equal(quiz.view('spectator').eligible, false);
   now += 14999;
   const first = {quizId:'song-1',requestId:'one',playerId:'bob',elapsedMs:9,
@@ -61,7 +63,9 @@ test('phone renders private locks, keeps the other field editable and clears the
     addEventListener(name, listener) { this[name] = () => listener({preventDefault(){}}); }};
   const panel = {querySelector:key => ({form,'[role=timer]':timer,'[role=status]':status})[key],
     parentElement:{classList:{add(){},remove(){}}}};
-  const quiz = createPartyQuiz({panel,send:message => (sent.push(message),true),requestId:()=> 'guess'});
+  let now = 0;
+  const quiz = createPartyQuiz({panel,send:message => (sent.push(message),true),requestId:()=> 'guess',
+    clock:()=>now});
   quiz.handle({type:'party.quiz.state',...open,eligible:true,lockedFields:[]});
   assert.equal(button.disabled,true);
   elements.artist.value = 'Correct';
@@ -74,6 +78,16 @@ test('phone renders private locks, keeps the other field editable and clears the
   assert.equal(elements.artist.disabled,true);
   assert.match(elements.artist.mark.textContent,/Correct/);
   assert.equal(elements.title.disabled,false);
+  elements.title.value = 'Another guess';
+  form.input();
+  now = 60000;
+  form.submit();
+  assert.equal(sent.length,1, 'the deadline wins even before the phone timer paints');
+  quiz.reset();
+  now = 1000;
+  quiz.handle({type:'party.quiz.state',...open,remainingMs:59000,eligible:true,lockedFields:['artist']});
+  quiz.handle({type:'party.quiz.result',quizId:open.quizId,requestId:'before-reconnect',lockedFields:['artist','title']});
+  assert.equal(elements.title.disabled,true, 'an in-flight lock is restored after reconnect');
   quiz.handle({type:'party.quiz.state',quizId:open.quizId,phase:'reveal',answer:{artist:'Artist',title:'Title'}});
   assert.equal(status.textContent,'Artist - Title');
   quiz.handle({type:'party.quiz.state',quizId:open.quizId,phase:'clear'});
