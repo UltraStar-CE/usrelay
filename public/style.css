@@ -1335,8 +1335,8 @@ dd {
 }
 
 body.radio-view #appScreen > :not(#radioPanel) { display:none; }
-body.radio-view #partyAudience:not([data-kind="cheer"]) { display:none; }
-#partyAudience[data-kind="cheer"] button { min-height: 44px; margin: .15rem; touch-action: manipulation; }
+body.radio-view #partyAudience:not([data-kind="cheer"], [data-kind="reaction"]) { display:none; }
+#partyAudience:is([data-kind="cheer"], [data-kind="reaction"]) button { min-height: 44px; margin: .15rem; touch-action: manipulation; }
 #radioPanel { padding:1rem; width:100%; background:var(--bg); color:var(--text); }
 #radioPanel:fullscreen { overflow:auto; }
 body.radio-view .shell { max-width:1200px; }

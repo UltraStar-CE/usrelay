@@ -37,14 +37,17 @@ test('rapid taps are timed per identity and cannot be replayed into another wind
   assert.equal(audience.act('one',{id:'second',target:0,sequence:6}),false);
 });
 
-test('reaction kinds are validated and bursts reset independently of totals', () => {
+test('ordinary reactions preserve aggregate bursts alongside their per-target deltas', () => {
   const audience = new PartyAudience(() => 0);
-  audience.open({id:'react',kind:'reaction',targets:['Alex'],durationMs:1000},['one','two']);
+  audience.open({id:'react',kind:'reaction',targets:['Alex','Chris'],durationMs:1000},['one','two']);
   assert.equal(audience.act('one',{id:'react',target:0,reaction:'thumb',sequence:1}),true);
   assert.equal(audience.act('two',{id:'react',target:0,reaction:'unknown',sequence:1}),false);
-  assert.deepEqual(audience.result().burst,{thumb:1});
+  assert.equal(audience.act('two',{id:'react',target:1,reaction:'thumb',sequence:1}),true);
+  const result = audience.result();
+  assert.deepEqual(result.burst,{thumb:2});
+  assert.deepEqual(result.bursts,[{target:0,reaction:'thumb',count:1},{target:1,reaction:'thumb',count:1}]);
   assert.deepEqual(audience.result(true),{type:'party.audience.result',id:'react',kind:'reaction',
-    counts:[1],burst:{},closed:true});
+    counts:[1,1],burst:{},bursts:[],closed:true});
 });
 
 test('cheers batch by target and reaction while a player supports only their last target', () => {
@@ -65,13 +68,13 @@ test('cheers batch by target and reaction while a player supports only their las
   now = 4000;
   assert.deepEqual(audience.result().counts,[0,1]);
   assert.deepEqual(audience.result().bursts,[]);
-  audience.setCheerEligibility('one',false);
-  audience.setCheerEligibility('three',true);
+  audience.setReactionEligibility('one',false);
+  audience.setReactionEligibility('three',true);
   assert.equal(audience.view('three').eligible,true);
   assert.equal(audience.view('one').eligible,false);
   assert.deepEqual(audience.result().counts,[0,0]);
   assert.equal(audience.result().eligibleCount,2);
-  audience.setCheerEligibility('one',true);
+  audience.setReactionEligibility('one',true);
   assert.equal(act('one',1,'clap',3),false,'reconnecting does not reset the sequence');
 });
 

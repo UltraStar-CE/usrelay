@@ -182,8 +182,9 @@ Rooms advertise `partyAudienceV1` to the game. The game opens one window at a
 time using `party.audience.state` with `phase: "open"`, an opaque `id`, a
 `kind` (`vote`, `tap`, `reaction`, or `challenge`), team or singer labels in
 `targets`, the performing phone IDs in `performing`, and `durationMs`.
-The relay starts its own deadline and freezes spectator eligibility by stable
-room identity, with independent limits for ballots, taps, and reactions.
+The relay starts its own deadline and freezes spectator eligibility for votes,
+taps, and challenges. Connected Full client and Radio participants can send
+ordinary reactions, including performers and late arrivals.
 
 Phones render their private `party.audience.state` window if eligible.
 They submit `party.audience.action` with the exact window ID, zero-based
@@ -191,8 +192,10 @@ They submit `party.audience.action` with the exact window ID, zero-based
 `heart`, `thumb`, or `clap`. Reconnecting keeps the same ballot and limits.
 Vote and challenge attempts receive a private `party.audience.ack`.
 
-The game receives cumulative `party.audience.result` counts and short reaction
-bursts. The relay closes on its deadline or on a matching native close and
+The game receives cumulative `party.audience.result` counts for these rounds.
+For ordinary reactions, `burst` totals reaction deltas across all targets and
+`bursts` reports those deltas per target as `{target, reaction, count}` entries.
+The relay closes on its deadline or on a matching native close and
 sends `closed: true`; phone windows clear without revealing other ballots.
 Audience Choice and Rapid Tap are separate results. The game decides whether
 a challenge trigger reached the targeted lyric phrase in time. Host loss
