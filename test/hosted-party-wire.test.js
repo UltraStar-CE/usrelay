@@ -11,6 +11,53 @@ function inbox(socket) {
  });
  return match=>{const i=queued.findIndex(match);return i>=0?Promise.resolve(queued.splice(i,1)[0]):new Promise(resolve=>waiting.push({match,resolve}));};
 }
+test('live cheer includes singers and late Radio joins, expires support and removes disconnected participants',{timeout:12000},async t=>{
+ const reservation=net.createServer().listen(0,'127.0.0.1');await once(reservation,'listening');
+ const port=reservation.address().port;await new Promise(resolve=>reservation.close(resolve));
+ const server=spawn(process.execPath,['server.js'],{env:{...process.env,USDX_BIND:'127.0.0.1',USDX_PORT:String(port)},stdio:['ignore','pipe','pipe']});
+ t.after(()=>server.kill());
+ await new Promise((resolve,reject)=>{server.stdout.on('data',d=>{if(String(d).includes('server.listen'))resolve();});server.once('exit',c=>reject(Error(`server exited ${c}`)));});
+ const connect=async endpoint=>{
+  const socket=new WebSocket(`ws://127.0.0.1:${port}/ws/${endpoint}`);
+  const read=inbox(socket);t.after(()=>socket.close());await once(socket,'open');
+  return {socket,read,send:value=>socket.send(JSON.stringify({protocol:1,...value}))};
+ };
+ const host=await connect('host');
+ host.send({type:'host.hello',maxPlayers:4});
+ const room=await host.read(m=>m.type==='room.created');
+ assert.equal(room.partyCheerV1,true);
+ const join=async(view,preferredSlot=0)=>{
+  const phone=await connect('client');
+  phone.send({type:'client.join',displayCode:room.displayCode,name:view,companionView:view,preferredSlot});
+  return {...phone,player:await phone.read(m=>m.type==='client.joined')};
+ };
+ const singer=await join('full',2);
+ assert.equal(singer.player.slot,2);
+ const catalog=await join('catalog');
+ const window={type:'party.audience.state',kind:'cheer',id:'song-cheer'};
+ const isWindow=m=>m.type==='party.audience.state'&&m.id===window.id;
+ const result=check=>host.read(m=>m.type==='party.audience.result'&&m.id===window.id&&check(m));
+ host.send({...window,phase:'open',targets:['Blue','Gold'],performing:[singer.player.playerId],durationMs:86400000});
+ assert.equal((await singer.read(isWindow)).eligible,true);
+ assert.equal((await catalog.read(isWindow)).eligible,false);
+ assert.deepEqual((await result(m=>m.eligibleCount===1)).counts,[0,0]);
+ const radio=await join('radio');
+ assert.equal((await radio.read(isWindow)).eligible,true);
+ assert.deepEqual((await result(m=>m.eligibleCount===2)).counts,[0,0]);
+ const cheer={type:'party.audience.action',id:window.id,target:1,reaction:'heart',sequence:1};
+ catalog.send({...cheer,target:0});
+ singer.send(cheer);
+ assert.deepEqual((await result(m=>m.counts[1]===1)).bursts,[{target:1,reaction:'heart',count:1}]);
+ radio.send({...cheer,target:0,reaction:'clap'});
+ await result(m=>m.counts[0]===1);
+ radio.socket.close();
+ assert.deepEqual((await result(m=>m.eligibleCount===1&&m.counts[1]===1)).counts,[0,1]);
+ await result(m=>m.eligibleCount===1&&m.counts[1]===0);
+ host.send({...window,phase:'close'});
+ assert.equal((await singer.read(isWindow)).remainingMs,0);
+ assert.deepEqual((await result(m=>m.closed)).counts,[0,0]);
+});
+
 test('native room hosts Party votes, continuous playback and roster changes without local bridge',{timeout:8000},async t=>{
  const reservation=net.createServer().listen(0,'127.0.0.1');await once(reservation,'listening');
  const port=reservation.address().port;await new Promise(resolve=>reservation.close(resolve));

@@ -5298,7 +5298,12 @@ const radioDisplay = radioView ? createRadioDisplay({document,state:()=>state,
   renderLyrics:renderLyricsInto,control:sendControl,
   music:()=>{if(!playMusicOnDeviceInput.checked)playMusicOnDeviceInput.click();else activateDeviceMusic('radio');},
   wake:()=>wakeLockInput.click()}) : null;
-if (radioView) {document.body.classList.add('radio-view');document.getElementById('radioPanel').hidden=false;}
+if (radioView) {
+  document.body.classList.add('radio-view');
+  const radioPanel = document.getElementById('radioPanel');
+  radioPanel.hidden = false;
+  radioPanel.prepend(document.getElementById('partyAudience'));
+}
 
 const songWishes = createSongWishes({send:sendRelay, identity:()=>state, document});
 
@@ -5418,6 +5423,7 @@ async function handleMessage(message) {
 
   if (message.type === 'host.disconnected') {
     state.partySeats?.reset();
+    state.partyAudience?.reset();
     waitForGameReconnect();
     return;
   }
@@ -6010,6 +6016,7 @@ function connectAndJoin(displayCode, name, resume = null) {
   ws.addEventListener('close', () => {
     if (state.ws !== ws) return;
     state.partySeats?.reset();
+    state.partyAudience?.reset();
     apiRequests.disconnect();
     if (state.pageUnloading) {
       saveSessionForReload();
