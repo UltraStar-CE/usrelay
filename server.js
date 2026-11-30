@@ -513,6 +513,7 @@ function createRoom(hostConn, hello, webApp, companionViews) {
     type: 'room.created',
     partyQuizV1: true,
     partyFormationV1: true,
+    partyRosterEditV1: true,
     companionViews: roomViews(room),
     protocol: protocolVersion,
     roomId,
@@ -608,6 +609,7 @@ function resumeRoom(hostConn, hello, webApp, companionViews) {
     ...(room.quiz?.interrupted && {interruptedQuizId:room.quiz.id}),
     partyQuizV1: true,
     partyFormationV1: true,
+    partyRosterEditV1: true,
     companionViews: roomViews(room),
     protocol: protocolVersion,
     roomId: room.roomId,
@@ -1986,7 +1988,7 @@ function handleHostFormation(conn, room, msg) {
   if (msg.type === 'party.formation.open') {
     room.formationIds ||= new Set();
     if (!room.formation && !room.formationIds.has(lobbyId) && room.formationIds.size < 1024) {
-      room.formation = PartyFormation.open(msg);
+      room.formation = PartyFormation.open(msg, room.players);
       if (room.formation) {
         room.formationIds.add(lobbyId);
         for (const pending of room.partySeatClaims.values())
@@ -2171,7 +2173,7 @@ async function handleClientMessage(conn, msg) {
     return;
   }
   player.lastSeenMs = Date.now();
-  if (['party.formation.join','party.formation.team','party.formation.name','party.formation.option','party.formation.ready'].includes(msg.type)) {
+  if (['party.formation.join','party.formation.team','party.formation.name','party.formation.remove','party.formation.option','party.formation.ready'].includes(msg.type)) {
     handleClientFormation(conn,room,player,msg);
     return;
   }

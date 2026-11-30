@@ -125,6 +125,19 @@ private `party.formation.ack` for actions. Ready succeeds only after a
 matching accepted result, otherwise the draft returns to editing.
 The game closes the draft with `party.formation.close` when done.
 
+Between completed rounds a game that sees `partyRosterEditV1` can open
+a separate formation with `betweenRounds:{organizer,teams:[{id,name,
+localCount,players:[{playerId,phoneMic}]}]}`. The relay seeds the lobby
+from those teams and checks phone members against the active room. Team
+IDs and names stay fixed. Phone members can change their teams, choose
+spectator, or join the next round; the organizer can remove a
+disconnected member with `party.formation.remove` and `targetPlayerId`.
+The Ready draft flags `betweenRounds:true`, includes local-only singers
+in team counts, retires empty teams, and requires at least two active
+teams. Existing round results and retired teams' final standings are
+preserved by the game. The game closes the edit lobby before the next
+round begins.
+
 ### Private Party quizzes
 
 Host room creation and resume advertise support with `partyQuizV1: true`.

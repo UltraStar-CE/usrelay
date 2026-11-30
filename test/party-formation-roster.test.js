@@ -1,0 +1,42 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {PartyFormation} from '../party-formation.mjs';
+
+test('between-round roster seeds stable teams, protects local seats, and retires empty teams on Ready', () => {
+  const alice={playerId:'a',name:'Alice',conn:{}};
+  const bob={playerId:'b',name:'Bob',conn:{}};
+  const carol={playerId:'c',name:'Carol',conn:null};
+  const dana={playerId:'d',name:'Dana',conn:{}};
+  const players=new Map([['a',alice],['b',bob],['c',carol],['d',dana]]);
+  const formation=PartyFormation.open({lobbyId:'intermission',maxTeams:3,maxPlayersPerTeam:2,maxParticipants:6,
+    betweenRounds:{organizer:'a',teams:[
+      {id:'blue',name:'Blue',localCount:1,players:[{playerId:'a',phoneMic:true}]},
+      {id:'red',name:'Red',localCount:0,players:[{playerId:'b',phoneMic:false}]},
+      {id:'gold',name:'Gold',localCount:0,players:[{playerId:'c',phoneMic:true}]}
+    ]}},players);
+  const act=(actor,action,fields={})=>formation.apply(actor,{
+    type:'party.formation.'+action,lobbyId:'intermission',revision:formation.revision,
+    requestId:'ready',...fields},players);
+  assert.equal(formation.snapshot(players).betweenRounds,true);
+  assert.equal(formation.snapshot(players).hostPlayerId,'a');
+  assert.equal(act(bob,'remove',{targetPlayerId:'c'}).reason,'organizer_required');
+  assert.equal(act(alice,'remove',{targetPlayerId:'b'}).reason,'player_connected');
+  assert.equal(act(alice,'ready').reason,'player_disconnected');
+  assert.deepEqual(act(alice,'remove',{targetPlayerId:'c'}),{});
+  assert.equal(act(alice,'name',{teamId:'red',name:'Changed'}).reason,'teams_fixed');
+  assert.deepEqual(act(bob,'join',{spectator:true}),{});
+  assert.equal(act(alice,'ready').reason,'need_teams');
+  assert.equal(formation.status,'forming');
+  assert.deepEqual(act(dana,'join',{}),{});
+  assert.equal(act(dana,'team',{teamId:'blue'}).reason,'team_full');
+  assert.deepEqual(act(dana,'team',{teamId:'red'}),{});
+  const {draft}=act(alice,'ready');
+  assert.equal(draft.betweenRounds,true);
+  assert.deepEqual(draft.teams.map(team=>[team.id,team.localCount,team.players]),[
+    ['blue',1,[{playerId:'a',name:'Alice',phoneMic:true}]],
+    ['red',0,[{playerId:'d',name:'Dana',phoneMic:false}]]
+  ]);
+  assert.equal(act(dana,'join',{spectator:true}).reason,'lobby_busy');
+  assert.equal(formation.result({lobbyId:'intermission',requestId:'ready',accepted:true}),'a');
+  assert.deepEqual(formation.snapshot(players).teams.map(team=>team.id),['blue','red']);
+});
