@@ -71,6 +71,7 @@ const ui = {
 
 const state = {
   ws: null,
+  hostRecovering: false,
   roomId: null,
   displayCode: null,
   playerId: null,
@@ -195,6 +196,7 @@ const apiRequests = createApiRequests({send, nextId:()=>++state.commandId});
 
 function send(message) {
   if (!state.ws || state.ws.readyState !== WebSocket.OPEN) return false;
+  if (state.hostRecovering && message.type !== 'client.heartbeat') return false;
   state.ws.send(JSON.stringify({
     protocol,
     roomId: state.roomId,
@@ -1582,7 +1584,7 @@ async function hydrateCachedCatalog() {
 }
 
 async function requestCatalog(options = {}) {
-  if (!state.ws || state.ws.readyState !== WebSocket.OPEN || !state.playerId || state.catalogInFlight) return false;
+  if (!state.ws || state.ws.readyState !== WebSocket.OPEN || !state.playerId || state.hostRecovering || state.catalogInFlight) return false;
   const roomId = state.roomId;
   const requestId = shortRequestId('songs');
   state.requestId = requestId;
@@ -1648,6 +1650,7 @@ async function handleMessage(message) {
     return;
   }
   if (message.type === 'client.joined') {
+    state.hostRecovering = false;
     partySeats.reset();
     partyAudience.reset();
     partyQuiz.reset();
@@ -1673,8 +1676,24 @@ async function handleMessage(message) {
   }
 
   if (message.type === 'host.disconnected') {
+    state.hostRecovering = true;
     partySeats.reset();
-    leaveClosedRoom('Game disconnected.');
+    partyAudience.reset();
+    partyFormation.reset();
+    state.requestId = '';
+    state.catalogInFlight = false;
+    apiRequests.disconnect();
+    stopPreview();
+    updateStatus('Game disconnected. Reconnecting…');
+    return;
+  }
+
+  if (message.type === 'host.resumed') {
+    if (state.hostRecovering && message.roomId === state.roomId) {
+      state.hostRecovering = false;
+      updateStatus('Connected');
+      requestCatalog({reason:'host-resumed'});
+    }
     return;
   }
 
@@ -1706,7 +1725,7 @@ async function handleMessage(message) {
   if (message.type === 'error') {
     const text = message.reason || message.code || 'Error';
     if (
-      ['join.bad_code', 'room.closed', 'join.view_disabled'].includes(message.code) ||
+      ['join.bad_code', 'room.closed', 'join.view_disabled', 'client.session_expired'].includes(message.code) ||
       ['host_disconnected', 'expired', 'heartbeat_timeout'].includes(message.reason)
     ) {
       leaveClosedRoom(
@@ -1734,6 +1753,11 @@ function stopHeartbeat() {
 }
 
 function leaveClosedRoom(reason = 'Game disconnected') {
+  state.hostRecovering = false;
+  partySeats.reset();
+  partyAudience.reset();
+  partyFormation.reset();
+  partyQuiz.reset();
   apiRequests.disconnect();
   state.requestId = '';
   stopPreview();
@@ -1814,6 +1838,7 @@ function connectAndJoin(displayCode, name, resume = null) {
     }));
   });
   ws.addEventListener('message', (event) => {
+    if (state.ws !== ws) return;
     let message = null;
     try {
       message = JSON.parse(event.data);
@@ -1825,6 +1850,8 @@ function connectAndJoin(displayCode, name, resume = null) {
   ws.addEventListener('close', () => {
     if (state.ws !== ws) return;
     partySeats.reset();
+    partyAudience.reset();
+    partyFormation.reset();
     apiRequests.disconnect();
     state.catalogInFlight = false;
     state.requestId = '';
@@ -1836,6 +1863,11 @@ function connectAndJoin(displayCode, name, resume = null) {
 }
 
 function leaveRoom() {
+  state.hostRecovering = false;
+  partySeats.reset();
+  partyAudience.reset();
+  partyFormation.reset();
+  partyQuiz.reset();
   stopPreview();
   stopHeartbeat();
   state.ws?.close();

@@ -1,7 +1,7 @@
 import {relayCommands, companionContract} from './companion-contract.mjs';
 import {PartyAudience, hasReactionControls} from './party-audience.mjs';
 import {PartyQuiz} from './party-quiz.mjs';
-import {PartyFormation} from './party-formation.mjs';
+import {PartyFormation, maxPartyParticipants} from './party-formation.mjs';
 import {SongWishes} from './song-wishes.mjs';
 import {HostedParty} from './hosted-party.mjs';
 import http from 'node:http';
@@ -591,7 +591,7 @@ function closeAudience(room, notifyHost = false) {
 }
 
 function canReact(player) {
-  return Boolean(player.conn && !player.conn.closed && player.companionView !== 'catalog');
+  return Boolean(player.conn && !player.conn.closed);
 }
 
 function sendCheerResult(room) {
@@ -1782,7 +1782,7 @@ function handleHostMessage(conn, msg) {
   }
   if (msg.type === 'party.seats') {
     if (conn !== room.host || !Number.isSafeInteger(msg.revision) || msg.revision < 0 ||
-        !Array.isArray(msg.seats) || msg.seats.length > 64 ||
+        !Array.isArray(msg.seats) || msg.seats.length > maxPartyParticipants ||
         (room.partySeats && msg.revision <= room.partySeats.revision)) return;
     const seats = [];
     const seatIds = new Set();
@@ -2224,7 +2224,7 @@ function handlePartySeatClaim(conn, room, player, msg) {
   room.host.sendJson({
     type:'party.seat.claim', protocol:protocolVersion, roomId:room.roomId,
     requestId, seatId, revision, playerId:player.playerId, displayName:player.name,
-    slot:player.slot, phoneMic:msg.phoneMic === true && Number(player.slot) > 0
+    slot:player.slot, phoneMic:msg.phoneMic === true && player.companionView === 'full' && Number(player.slot) > 0
   });
 }
 

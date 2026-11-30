@@ -90,7 +90,8 @@ The optional draft uses `partyFormationV1`, advertised to the game in
 `maxTeams`, `maxPlayersPerTeam` (up to 24 each) and `maxParticipants` (up
 to 576) caps. `maxParticipants` limits roster entries, independent of
 simultaneous microphone availability. Without an open draft, classic
-desktop seat claims work as before.
+desktop seat claims use `party.seats` snapshots of up to 576 seats and
+continue to use the desktop's stable `seatId` for each claim.
 
 The relay sends `party.formation.state` to the game and phones. It
 contains `lobbyId`, `revision`, `status`, `hostPlayerId`, the caps,
@@ -183,7 +184,7 @@ time using `party.audience.state` with `phase: "open"`, an opaque `id`, a
 `kind` (`vote`, `tap`, `reaction`, or `challenge`), team or singer labels in
 `targets`, the performing phone IDs in `performing`, and `durationMs`.
 The relay starts its own deadline and freezes spectator eligibility for votes,
-taps, and challenges. Connected Full client and Radio participants can send
+taps, and challenges. Participants in any connected companion view can send
 ordinary reactions, including performers and late arrivals.
 
 Phones render their private `party.audience.state` window if eligible.
@@ -203,7 +204,7 @@ closes the active window rather than replaying it on takeover.
 
 Relays advertising `partyCheerV1` on room creation and resumption also support
 the `cheer` kind. A cheer window may last up to 24 hours, and the game closes
-it when singing ends. All connected Full client and Radio participants can
+it when singing ends. Participants in every connected companion view can
 cheer, including performers. Eligibility updates when players join, leave,
 or switch companion views. Each accepted cheer uses a reaction and a target,
 with a 160 ms minimum interval per player. The most recent accepted cheer

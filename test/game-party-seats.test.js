@@ -49,13 +49,93 @@ async function startRelay(t, env = {}) {
     host.send({type:'host.hello', maxPlayers:4, capabilities:['rawPcmV1']});
     return {host, room:await host.read('room.created')};
   }
-  async function phone(room, name, preferredSlot = 0) {
+  async function phone(room, name, preferredSlot = 0, companionView = 'full') {
     const client = await open('client');
-    client.send({type:'client.join', displayCode:room.displayCode, name, preferredSlot});
+    client.send({type:'client.join', displayCode:room.displayCode, name, preferredSlot, companionView});
     return {client, identity:await client.read('client.joined')};
   }
   return {open, createRoom, phone, port};
 }
+
+test('a mixed-view draft supports optional mics, a late spectator, and desktop organizer transfer',{timeout:10000},async t=>{
+  const {open,createRoom,phone} = await startRelay(t);
+  const {host,room} = await createRoom();
+  const full = await phone(room,'Full player');
+  const catalog = await phone(room,'Catalog player',0,'catalog');
+  const lobbyId = 'mixed';
+  host.send({type:'party.formation.open',lobbyId,requestId:'open',maxTeams:2,maxParticipants:4,maxPlayersPerTeam:2,
+    roundSchema:{label:'Custom',options:[{key:'cues',label:'Cues',default:0,
+      values:[{value:0,label:'On'},{value:1,label:'Off'}]}]}});
+  let revision = 0;
+  async function update() {
+    const snapshot = await host.read('party.formation.state',m=>m.lobbyId===lobbyId && m.revision>revision);
+    revision = snapshot.revision;
+    return snapshot;
+  }
+  const act = (phone, type, payload = {}) => phone.client.send({type:`party.formation.${type}`,
+    lobbyId,requestId:`${type}-${revision}`,revision,...payload});
+  await update();
+  act(full,'join',{phoneMic:true});
+  assert.equal((await update()).hostPlayerId,full.identity.playerId);
+  act(full,'name',{name:'Blue'});
+  const blue = (await update()).teams[0].id;
+  act(full,'name',{name:'Gold'});
+  const gold = (await update()).teams[1].id;
+  act(full,'team',{teamId:blue,phoneMic:true});
+  await update();
+  act(catalog,'join',{phoneMic:true});
+  await update();
+  act(catalog,'team',{teamId:gold,phoneMic:true});
+  await update();
+
+  const radio = await phone(room,'Radio observer',0,'radio');
+  const lateSnapshot = await radio.client.read('party.formation.state');
+  assert.deepEqual(lateSnapshot.teams.map(team=>team.name),['Blue','Gold']);
+  act(radio,'join',{spectator:true});
+  assert.equal((await update()).participants.at(-1).spectator,true);
+  host.send({type:'party.formation.transfer',lobbyId,requestId:'transfer',targetPlayerId:radio.identity.playerId});
+  assert.equal((await update()).hostPlayerId,radio.identity.playerId);
+  act(radio,'option',{key:'cues',value:1});
+  assert.deepEqual((await update()).roundDefaults,{cues:1});
+
+  host.socket.close();
+  await catalog.client.read('host.disconnected');
+  const resumed = await open('host');
+  resumed.send({type:'host.hello',roomId:room.roomId,hostToken:room.hostToken,maxPlayers:4});
+  await catalog.client.read('host.resumed');
+  const restored = await resumed.read('party.formation.state');
+  assert.equal(restored.hostPlayerId,radio.identity.playerId);
+  assert.deepEqual(restored.roundDefaults,{cues:1});
+  act(radio,'ready');
+  const draft = await resumed.read('party.formation.ready');
+  assert.deepEqual(draft.teams.map(team=>team.players.map(({name,phoneMic})=>[name,phoneMic])),
+    [[['Full player',true]],[['Catalog player',false]]]);
+  resumed.send({type:'party.formation.result',lobbyId,requestId:draft.requestId,accepted:true});
+  assert.equal((await radio.client.read('party.formation.ack',m=>m.requestId===draft.requestId)).accepted,true);
+});
+
+test('a phone can claim the last seat in a full 24-by-24 desktop roster',{timeout:10000},async t=>{
+  const {createRoom,phone} = await startRelay(t);
+  const {host,room} = await createRoom();
+  const seats = Array.from({length:24},(_,team)=>Array.from({length:24},(_,seat)=>({
+    seatId:`${team+1}/${seat+1}`,
+    teamName:`Team ${team+1} ${'♫'.repeat(12)}`,
+    name:`Singer ${seat+1} ${'♫'.repeat(12)}`,
+    playerId:''
+  }))).flat();
+  const roster = {type:'party.seats',revision:1,seats};
+  const bytes = Buffer.byteLength(JSON.stringify(roster));
+  assert.ok(bytes > 65535 && bytes < 1048576,'use extended WebSocket lengths within the native message cap');
+  host.send(roster);
+  const {client,identity} = await phone(room,'Late singer');
+  assert.deepEqual((await client.read('party.seats')).seats,seats);
+  client.send({type:'party.seat.claim',requestId:'last',seatId:'24/24',revision:1});
+  const claim = await host.read('party.seat.claim');
+  assert.equal(claim.seatId,'24/24');
+  assert.equal(claim.playerId,identity.playerId);
+  host.send({type:'party.seat.ack',targetPlayerId:identity.playerId,requestId:'last',seatId:'24/24',accepted:true});
+  assert.equal((await client.read('party.seat.ack')).accepted,true);
+});
 
 test('desktop seat requests use the joined identity and receive private results', {timeout:10000}, async t => {
   const {open, createRoom, phone} = await startRelay(t);
