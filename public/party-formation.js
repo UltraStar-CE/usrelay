@@ -5,6 +5,9 @@ const errors = {
   lobby_full:'The player limit has been reached.',
   spectator:'Join as a player to choose a team.',
   unknown_team:'That team is no longer available.',
+  teams_fixed:'Team names stay fixed between rounds.',
+  player_connected:'That player has reconnected.',
+  unknown_player:'That player is no longer in the roster.',
   team_full:'That team is full.',
   organizer_required:'Only the Party organizer can do that.',
   invalid_round_options:'That round setting is unavailable.',
@@ -19,6 +22,7 @@ const errors = {
 };
 
 export function createPartyFormation({panel, identity, send, canUseMic, canJoin = true}) {
+  const title = panel.querySelector('h2');
   const role = panel.querySelector('[data-formation-role]');
   const players = panel.querySelector('[data-formation-players]');
   const join = panel.querySelector('[data-formation-join]');
@@ -62,6 +66,7 @@ export function createPartyFormation({panel, identity, send, canUseMic, canJoin 
     panel.hidden = !view;
     panel.parentElement.classList.toggle('forming-party',Boolean(view));
     if (!view) return;
+    title.textContent = view.betweenRounds ? 'Edit next round roster' : 'Form teams';
     const mine = view.participants.find(player => player.playerId === identity().playerId);
     const hosting = view.hostPlayerId === identity().playerId;
     const hostName = view.participants.find(player => player.playerId === view.hostPlayerId)?.name;
@@ -83,6 +88,7 @@ export function createPartyFormation({panel, identity, send, canUseMic, canJoin 
     mic.disabled = !enabled;
     organizer.hidden = view.status === 'ready' || !hosting;
     saveName.disabled = !enabled;
+    saveName.hidden = rename.closest('label').hidden = name.closest('label').hidden = Boolean(view.betweenRounds);
     settings.hidden = !view.roundSchema;
     if (view.roundSchema) {
       heading.textContent = view.roundSchema.label;
@@ -99,24 +105,43 @@ export function createPartyFormation({panel, identity, send, canUseMic, canJoin 
     }
     const assigned = view.participants.filter(person => person.teamId && !person.spectator);
     const unassigned = view.participants.filter(person => !person.teamId && !person.spectator);
-    ready.disabled = !enabled || unassigned.length > 0 || new Set(assigned.map(person => person.teamId)).size < 2 ||
+    const activeTeamCount = view.teams.filter(team =>
+      team.localCount || assigned.some(person => person.teamId === team.id)).length;
+    ready.disabled = !enabled || unassigned.length > 0 || activeTeamCount < 2 ||
       assigned.some(person => !person.connected);
     name.disabled = rename.disabled = !enabled;
-    role.textContent = view.status === 'ready' ? 'Teams are ready.' :
+    role.textContent = view.status === 'ready' ? (view.betweenRounds ? 'Roster ready for the next round.' : 'Teams are ready.') :
       view.status === 'checking' ? 'Waiting for the game to approve the teams.' :
+      view.betweenRounds && activeTeamCount < 2 ? 'At least two teams need a singer before the next round.' :
       hosting ? 'You organize this lobby.' : hostName ? hostName + ' organizes this lobby.' : 'The first player to join becomes the organizer.';
     players.replaceChildren();
     for (const team of view.teams) {
       const row = panel.ownerDocument.createElement('li');
       const members = view.participants.filter(person => person.teamId === team.id && !person.spectator);
-      row.textContent = team.name + ' - ' + (members.map(person =>
-        person.name + (person.connected ? '' : ' (disconnected)')).join(', ') || 'empty');
+      const names = members.map(person => person.name + (person.connected ? '' : ' (disconnected)'));
+      if (team.localCount) names.unshift(team.localCount === 1 ? '1 local singer' : team.localCount + ' local singers');
+      row.textContent = team.name + ' - ' + (names.join(', ') || 'empty');
+      addRemovals(row, members, hosting, enabled);
       players.append(row);
     }
     if (unassigned.length) {
       const row = panel.ownerDocument.createElement('li');
-      row.textContent = 'Choosing a team: ' + unassigned.map(person => person.name).join(', ');
+      row.textContent = 'Choosing a team: ' + unassigned.map(person =>
+        person.name + (person.connected ? '' : ' (disconnected)')).join(', ');
+      addRemovals(row, unassigned, hosting, enabled);
       players.append(row);
+    }
+  }
+  function addRemovals(row, members, hosting, enabled) {
+    if (!view.betweenRounds || !hosting) return;
+    for (const member of members) {
+      if (member.connected) continue;
+      const remove = panel.ownerDocument.createElement('button');
+      remove.type = 'button';
+      remove.textContent = 'Remove ' + member.name;
+      remove.disabled = !enabled;
+      remove.addEventListener('click', () => action('remove', {targetPlayerId:member.playerId}));
+      row.append(remove);
     }
   }
   function action(type, payload = {}) {

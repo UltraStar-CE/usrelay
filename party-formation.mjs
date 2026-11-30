@@ -68,7 +68,7 @@ export class PartyFormation {
     this.status = 'forming';
   }
 
-  static open(message) {
+  static open(message, players = new Map()) {
     if (!validId(message.lobbyId) || !limit(message.maxTeams,maxTeams) ||
         !limit(message.maxParticipants,maxPartyParticipants) || !Number.isInteger(message.maxPlayersPerTeam) ||
         message.maxPlayersPerTeam < 1 || message.maxPlayersPerTeam > maxTeamSize) return null;
@@ -78,11 +78,46 @@ export class PartyFormation {
       if (!formation.roundSchema) return null;
       formation.roundDefaults = Object.fromEntries(formation.roundSchema.options.map(option => [option.key, option.default]));
     }
+    if (message.betweenRounds !== undefined && !formation.seed(message.betweenRounds, players)) return null;
     return formation;
+  }
+
+  seed(seed, players) {
+    if (!Array.isArray(seed?.teams) || seed.teams.length < 2 || seed.teams.length > this.maxTeams)
+      return false;
+    const used = new Set();
+    for (const team of seed.teams) {
+      if (!validId(team?.id) || typeof team.name !== 'string' || !team.name ||
+          this.teams.some(existing => existing.id === team.id) ||
+          !Number.isInteger(team.localCount) || team.localCount < 0 || !Array.isArray(team.players) ||
+          team.localCount + team.players.length > this.maxPlayersPerTeam) return false;
+      this.teams.push({id:team.id,name:team.name,localCount:team.localCount});
+      for (const entry of team.players) {
+        if (!validId(entry?.playerId) || typeof entry.phoneMic !== 'boolean' || used.has(entry.playerId))
+          return false;
+        used.add(entry.playerId);
+        const player = players.get(entry.playerId);
+        if (player && player.role !== 'spectator')
+          this.members.set(entry.playerId,{teamId:team.id,phoneMic:entry.phoneMic,spectator:false});
+      }
+    }
+    if (used.size + this.teams.reduce((sum,team) => sum + team.localCount,0) > this.maxParticipants)
+      return false;
+    this.betweenRounds = true;
+    const organizer = players.get(seed.organizer);
+    if (organizer?.conn && !organizer.conn.closed) {
+      if (!this.members.has(seed.organizer))
+        this.members.set(seed.organizer,{teamId:'',phoneMic:false,spectator:true});
+      this.hostPlayerId = seed.organizer;
+      this.desktopHost = true;
+    }
+    this.chooseHost(players);
+    return true;
   }
 
   snapshot(players) {
     return {type:'party.formation.state',lobbyId:this.id,revision:this.revision,
+      ...(this.betweenRounds && {betweenRounds:true}),
       ...(this.roundSchema && {roundSchema:this.roundSchema, roundDefaults:{...this.roundDefaults}}),
       hostPlayerId:this.hostPlayerId,status:this.status,maxTeams:this.maxTeams,maxParticipants:this.maxParticipants,
       maxPlayersPerTeam:this.maxPlayersPerTeam,teams:this.teams.map(team => ({...team})),
@@ -127,7 +162,8 @@ export class PartyFormation {
     const action = message.type;
     if (action === 'party.formation.join') {
       const spectator = message.spectator === true || actor.role === 'spectator' || actor.companionView === 'radio';
-      const count = [...this.members.values()].filter(value => !value.spectator).length;
+      const count = [...this.members.values()].filter(value => !value.spectator).length +
+        this.teams.reduce((sum, team) => sum + (team.localCount || 0), 0);
       if (!spectator && (!member || member.spectator) && count >= this.maxParticipants) return {reason:'lobby_full'};
       member = {spectator,teamId:spectator ? '' : member?.teamId || '',
         phoneMic:!spectator && message.phoneMic === true && actor.companionView === 'full'};
@@ -137,13 +173,21 @@ export class PartyFormation {
     } else if (action === 'party.formation.team') {
       if (!member || member.spectator || actor.role === 'spectator') return {reason:'spectator'};
       const teamId = message.teamId;
-      if (teamId !== '' && !this.teams.some(team => team.id === teamId)) return {reason:'unknown_team'};
+      const target = this.teams.find(team => team.id === teamId);
+      if (teamId !== '' && !target) return {reason:'unknown_team'};
       if (teamId !== '' && teamId !== member.teamId &&
-          [...this.members.values()].filter(value => value.teamId === teamId).length >= this.maxPlayersPerTeam)
+          [...this.members.values()].filter(value => value.teamId === teamId).length + (target.localCount || 0) >= this.maxPlayersPerTeam)
         return {reason:'team_full'};
       member.teamId = teamId;
       if (typeof message.phoneMic === 'boolean') member.phoneMic = message.phoneMic && actor.companionView === 'full';
+    } else if (action === 'party.formation.remove') {
+      if (!this.betweenRounds || !isHost) return {reason:'organizer_required'};
+      const target = players.get(message.targetPlayerId);
+      if (target?.conn && !target.conn.closed) return {reason:'player_connected'};
+      if (!this.remove(message.targetPlayerId,players)) return {reason:'unknown_player'};
+      return {};
     } else if (action === 'party.formation.name') {
+      if (this.betweenRounds) return {reason:'teams_fixed'};
       if (!isHost) return {reason:'organizer_required'};
       if (!named(message.name)) return {reason:'invalid_name'};
       const name = message.name.trim();
@@ -170,10 +214,11 @@ export class PartyFormation {
       const teams = this.teams.map(team => ({
         id:team.id,
         name:team.name,
+        ...(this.betweenRounds && {localCount:team.localCount}),
         players:[...this.members].filter(([playerId,value]) => value.teamId === team.id &&
           !value.spectator && players.get(playerId)?.role !== 'spectator')
           .map(([playerId,value]) => ({playerId,name:players.get(playerId)?.name || '',phoneMic:value.phoneMic}))
-      })).filter(team => team.players.length);
+      })).filter(team => team.players.length || team.localCount);
       if (teams.length < 2) return {reason:'need_teams'};
       if (teams.some(team => team.players.some(({playerId}) => {
         const player = players.get(playerId);
@@ -181,6 +226,7 @@ export class PartyFormation {
       }))) return {reason:'player_disconnected'};
       this.status = 'checking';
       this.pending = {requestId:message.requestId,hostPlayerId:id,teams,
+        ...(this.betweenRounds && {betweenRounds:true}),
         ...(this.roundDefaults && {roundDefaults:{...this.roundDefaults}})};
       this.revision++;
       return {draft:{type:action,lobbyId:this.id,revision:this.revision,...this.pending}};
