@@ -1,5 +1,6 @@
-const kinds = new Set(['vote', 'tap', 'reaction', 'challenge']);
+const kinds = new Set(['vote', 'tap', 'reaction', 'challenge', 'cheer']);
 const reactions = new Set(['heart', 'thumb', 'clap']);
+const cheerSupportMs = 4000;
 
 // The game chooses the targets and owns the round. The relay owns the phone
 // window, per-connection authority, and aggregates sent to the game.
@@ -12,12 +13,16 @@ export class PartyAudience {
     const {id, kind, targets, durationMs} = message;
     if (typeof id !== 'string' || !id || id.length > 100 ||
         !kinds.has(kind) || !Number.isInteger(durationMs) ||
-        durationMs < 1 || durationMs > 600000 ||
+        durationMs < 1 || durationMs > (kind === 'cheer' ? 86400000 : 600000) ||
         !Array.isArray(targets) || !targets.length || targets.length > 24 ||
         targets.some(label => typeof label !== 'string' || !label || label.length > 120)) return false;
     if (id === this.id) return false;
     Object.assign(this, {id, kind, targets, end:this.now() + durationMs, spectators:new Set(spectators),
       counts:targets.map(() => 0), last:new Map(), requests:new Map(), burst:{}});
+    if (kind === 'cheer') {
+      this.supporters = new Map();
+      this.cheerBursts = targets.map(() => new Map());
+    }
     return true;
   }
 
@@ -29,22 +34,60 @@ export class PartyAudience {
       voted:['vote', 'challenge'].includes(this.kind) && this.last.has(playerId)};
   }
 
+  setCheerEligibility(playerId, eligible) {
+    if (this.kind !== 'cheer' || this.spectators.has(playerId) === eligible) return false;
+    if (eligible) this.spectators.add(playerId);
+    else {
+      this.spectators.delete(playerId);
+      this.supporters.delete(playerId);
+    }
+    return true;
+  }
+
+  nextCheerExpiry() {
+    let next = Infinity;
+    for (const {expires} of this.supporters.values()) next = Math.min(next, expires);
+    return next;
+  }
+
   act(playerId, {id, target, sequence, reaction}) {
     if (id !== this.id || !this.remaining() || !this.spectators.has(playerId) ||
         !Number.isSafeInteger(sequence) || sequence <= (this.requests.get(playerId) || 0) ||
         !Number.isInteger(target) || target < 0 || target >= this.targets.length ||
-        (this.kind === 'reaction' && !reactions.has(reaction))) return false;
+        (['reaction', 'cheer'].includes(this.kind) && !reactions.has(reaction))) return false;
     this.requests.set(playerId, sequence);
     const last = this.last.get(playerId);
     const single = ['vote', 'challenge'].includes(this.kind);
-    if (last !== undefined && (single || this.now() - last < (this.kind === 'tap' ? 160 : 550))) return false;
-    this.last.set(playerId, this.now());
+    const now = this.now();
+    if (last !== undefined && (single || now - last < (['tap', 'cheer'].includes(this.kind) ? 160 : 550))) return false;
+    this.last.set(playerId, now);
+    if (this.kind === 'cheer') {
+      this.supporters.set(playerId, {target, expires:now + cheerSupportMs});
+      const burst = this.cheerBursts[target];
+      burst.set(reaction, (burst.get(reaction) || 0) + 1);
+      return true;
+    }
     this.counts[target]++;
     if (this.kind === 'reaction') this.burst[reaction] = (this.burst[reaction] || 0) + 1;
     return true;
   }
 
   result(closed = false) {
+    if (this.kind === 'cheer') {
+      const now = this.now();
+      const counts = this.targets.map(() => 0);
+      for (const [playerId, {target, expires}] of this.supporters) {
+        if (expires <= now || closed) this.supporters.delete(playerId);
+        else counts[target]++;
+      }
+      const bursts = this.cheerBursts.flatMap((burst, target) => {
+        const entries = Array.from(burst, ([reaction, count]) => ({target, reaction, count}));
+        burst.clear();
+        return entries;
+      });
+      return {type:'party.audience.result', id:this.id, kind:this.kind, counts,
+        eligibleCount:this.spectators.size, bursts, closed};
+    }
     const burst = this.burst;
     this.burst = {};
     return {type:'party.audience.result', id:this.id, kind:this.kind, counts:[...this.counts], burst, closed};

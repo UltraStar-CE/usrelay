@@ -197,3 +197,16 @@ sends `closed: true`; phone windows clear without revealing other ballots.
 Audience Choice and Rapid Tap are separate results. The game decides whether
 a challenge trigger reached the targeted lyric phrase in time. Host loss
 closes the active window rather than replaying it on takeover.
+
+Relays advertising `partyCheerV1` on room creation and resumption also support
+the `cheer` kind. A cheer window may last up to 24 hours, and the game closes
+it when singing ends. All connected Full client and Radio participants can
+cheer, including performers. Eligibility updates when players join, leave,
+or switch companion views. Each accepted cheer uses a reaction and a target,
+with a 160 ms minimum interval per player. The most recent accepted cheer
+supports its target for four seconds, replacing any previous target.
+
+Cheer results report the number of active supporters per target in `counts`,
+the current number of eligible participants in `eligibleCount`, and reaction
+deltas in `bursts` as `{target, reaction, count}` entries. Results update when
+the window opens, cheers arrive, eligibility changes, or support expires.

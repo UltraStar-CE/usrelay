@@ -514,6 +514,7 @@ function createRoom(hostConn, hello, webApp, companionViews) {
     type: 'room.created',
     partyQuizV1: true,
     partyAudienceV1: true,
+    partyCheerV1: true,
     partyFormationV1: true,
     partyRosterEditV1: true,
     companionViews: roomViews(room),
@@ -582,10 +583,33 @@ function closeAudience(room, notifyHost = false) {
   if (!audience) return;
   clearTimeout(audience.timer);
   clearTimeout(audience.batchTimer);
+  clearTimeout(audience.expiryTimer);
   room.audience = null;
   broadcastPlayers(room,{type:'party.audience.state', protocol:protocolVersion, id:audience.id, remainingMs:0});
   if (notifyHost)
     room.host?.sendJson({...audience.result(true), protocol:protocolVersion});
+}
+
+function canCheer(player) {
+  return Boolean(player.conn && !player.conn.closed && player.companionView !== 'catalog');
+}
+
+function sendCheerResult(room) {
+  const audience = room.audience;
+  clearTimeout(audience.batchTimer);
+  clearTimeout(audience.expiryTimer);
+  audience.batchTimer = null;
+  const result = audience.result();
+  const expiry = audience.nextCheerExpiry();
+  if (expiry < Infinity) {
+    audience.expiryTimer = setTimeout(() => sendCheerResult(room), Math.ceil(expiry - performance.now()));
+    audience.expiryTimer.unref?.();
+  }
+  room.host?.sendJson({...result, protocol:protocolVersion});
+}
+
+function updateCheerEligibility(room, player, eligible = canCheer(player)) {
+  if (room.audience?.setCheerEligibility(player.playerId, eligible)) sendCheerResult(room);
 }
 
 function handleHostAudience(room, msg) {
@@ -596,7 +620,7 @@ function handleHostAudience(room, msg) {
   if (msg.phase !== 'open' || room.quiz?.sealed || msg.id === room.lastAudienceId) return;
   const audience = new PartyAudience(() => performance.now());
   const performing = Array.isArray(msg.performing) ? new Set(msg.performing) : new Set();
-  const spectators = [...room.players.values()].filter(player =>
+  const spectators = [...room.players.values()].filter(player => msg.kind === 'cheer' ? canCheer(player) :
     !performing.has(player.playerId) && (player.role === 'spectator' || !(player.slot > 0) ||
       room.formation?.members.get(player.playerId)?.spectator)).map(player => player.playerId);
   if (!audience.open(msg,spectators)) return;
@@ -605,8 +629,11 @@ function handleHostAudience(room, msg) {
   room.lastAudienceId = audience.id;
   audience.timer = setTimeout(() => closeAudience(room,true), audience.remaining());
   audience.timer.unref?.();
-  for (const player of room.players.values())
+  if (audience.kind === 'cheer') sendCheerResult(room);
+  for (const player of room.players.values()) {
+    if (room.audience !== audience) break;
     player.conn?.sendJson({...audience.view(player.playerId),protocol:protocolVersion});
+  }
 }
 
 function interruptQuiz(room) {
@@ -644,6 +671,7 @@ function resumeRoom(hostConn, hello, webApp, companionViews) {
     ...(room.quiz?.interrupted && {interruptedQuizId:room.quiz.id}),
     partyQuizV1: true,
     partyAudienceV1: true,
+    partyCheerV1: true,
     partyFormationV1: true,
     partyRosterEditV1: true,
     companionViews: roomViews(room),
@@ -936,6 +964,7 @@ function removePlayerFromRoom(room, target, reason) {
   if (target.resumeTimer) clearTimeout(target.resumeTimer);
   target.resumeTimer = null;
   room.players.delete(target.playerId);
+  updateCheerEligibility(room, target, false);
   if (room.formation?.remove(target.playerId, room.players)) broadcastFormation(room);
   if (room.controllerPlayerId === target.playerId) room.controllerPlayerId = null;
   refreshControllerPlayerId(room);
@@ -1519,7 +1548,7 @@ function handleHostMessage(conn, msg) {
   }
   room.lastSeenMs = Date.now();
   if (msg.type === 'party.audience.state') {
-    handleHostAudience(room,msg);
+    if (conn === room.host) handleHostAudience(room,msg);
     return;
   }
   if (['party.formation.open','party.formation.close','party.formation.transfer','party.formation.result'].includes(msg.type)) {
@@ -1912,6 +1941,7 @@ function handleClientJoin(conn, msg) {
       p2p: publicP2pConfig(room),
       resumed: true
     });
+    updateCheerEligibility(room, resumed);
     if (room.audience) conn.sendJson({...room.audience.view(resumed.playerId), protocol:protocolVersion});
     if (room.quiz?.phase) conn.sendJson({...room.quiz.view(resumed.playerId), protocol:protocolVersion});
     sendSongRuntimeSnapshot(conn, room);
@@ -1994,6 +2024,9 @@ function handleClientJoin(conn, msg) {
     phoneThresholdV1: room.capabilities.includes('phoneThresholdV1'),
     p2p: publicP2pConfig(room)
   });
+  updateCheerEligibility(room, player);
+  if (room.audience?.kind === 'cheer')
+    conn.sendJson({...room.audience.view(player.playerId), protocol:protocolVersion});
   if (room.quiz?.phase) conn.sendJson({...room.quiz.view(player.playerId), protocol:protocolVersion});
   sendSongRuntimeSnapshot(conn, room);
   if (room.partySeats) conn.sendJson(room.partySeats);
@@ -2235,8 +2268,9 @@ async function handleClientMessage(conn, msg) {
     if (accepted && !audience.batchTimer) {
       audience.batchTimer = setTimeout(() => {
         audience.batchTimer = null;
-        if (room.audience === audience)
-          room.host?.sendJson({...audience.result(),protocol:protocolVersion});
+        if (room.audience !== audience) return;
+        if (audience.kind === 'cheer') sendCheerResult(room);
+        else room.host?.sendJson({...audience.result(),protocol:protocolVersion});
       }, 100);
       audience.batchTimer.unref?.();
     }
@@ -3065,6 +3099,7 @@ class WebSocketConnection {
         return;
       }
       player.conn = null;
+      updateCheerEligibility(room, player, false);
       if (room.formation) broadcastFormation(room);
       room.partySeatClaims.delete(player.playerId);
       room.hostedParty?.rosterChanged();

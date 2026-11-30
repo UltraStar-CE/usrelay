@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {PartyAudience} from '../party-audience.mjs';
+import {createPartyAudience} from '../public/party-audience.js';
 
 test('audience ballot is stable across reconnects and closes without a forced winner', () => {
   let now = 100;
@@ -44,4 +45,55 @@ test('reaction kinds are validated and bursts reset independently of totals', ()
   assert.deepEqual(audience.result().burst,{thumb:1});
   assert.deepEqual(audience.result(true),{type:'party.audience.result',id:'react',kind:'reaction',
     counts:[1],burst:{},closed:true});
+});
+
+test('cheers batch by target and reaction while a player supports only their last target', () => {
+  let now = 0;
+  const audience = new PartyAudience(() => now);
+  assert.equal(audience.open({id:'live',kind:'cheer',targets:['Blue','Gold'],durationMs:86400000},['one','two']),true);
+  const act = (player, target, reaction, sequence) => audience.act(player,{id:'live',target,reaction,sequence});
+  assert.equal(act('one',0,'heart',1),true);
+  assert.equal(act('two',0,'heart',1),true);
+  assert.equal(act('three',1,'clap',1),false);
+  now = 159;
+  assert.equal(act('one',1,'clap',2),false);
+  now = 160;
+  assert.equal(act('one',1,'clap',3),true);
+  assert.deepEqual(audience.result(),{type:'party.audience.result',id:'live',kind:'cheer',counts:[1,1],
+    eligibleCount:2,bursts:[{target:0,reaction:'heart',count:2},{target:1,reaction:'clap',count:1}],closed:false});
+  assert.equal(audience.nextCheerExpiry(),4000);
+  now = 4000;
+  assert.deepEqual(audience.result().counts,[0,1]);
+  assert.deepEqual(audience.result().bursts,[]);
+  audience.setCheerEligibility('one',false);
+  audience.setCheerEligibility('three',true);
+  assert.equal(audience.view('three').eligible,true);
+  assert.equal(audience.view('one').eligible,false);
+  assert.deepEqual(audience.result().counts,[0,0]);
+  assert.equal(audience.result().eligibleCount,2);
+  audience.setCheerEligibility('one',true);
+  assert.equal(act('one',1,'clap',3),false,'reconnecting does not reset the sequence');
+});
+
+test('phone cheer buttons expose team and reaction and send repeated taps', () => {
+  const document = {createElement: () => ({setAttribute(key,value) { this[key] = value; }})};
+  const panel = {ownerDocument:document,dataset:{},children:[],
+    append(child) { this.children.push(child); }, replaceChildren() { this.children = []; }};
+  const sent = [];
+  const ui = createPartyAudience({panel,send:action => sent.push(action)});
+  try {
+    ui.handle({type:'party.audience.state', id:'live',kind:'cheer',targets:['Blue','Gold'],eligible:true,remainingMs:86400000});
+    assert.equal(panel.hidden,false);
+    assert.equal(panel.dataset.kind,'cheer');
+    assert.equal(panel.children.length,7);
+    assert.equal(panel.children[4]['aria-label'],'Heart for Gold');
+    panel.children[4].onclick();
+    panel.children[4].onclick();
+    assert.deepEqual(sent[1],{type:'party.audience.action',id:'live',target:1,reaction:'heart',sequence:sent[0].sequence + 1});
+    ui.handle({type:'party.audience.state',id:'live',remainingMs:0});
+    assert.equal(panel.hidden,true);
+    assert.deepEqual(panel.children,[]);
+  } finally {
+    ui.reset();
+  }
 });
