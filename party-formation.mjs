@@ -261,7 +261,7 @@ export class PartyFormation {
     return {};
   }
 
-  result(message) {
+  result(message, players) {
     if (message.lobbyId !== this.id || this.status !== 'checking' ||
         message.requestId !== this.pending.requestId || typeof message.accepted !== 'boolean') return null;
     const pending = this.pending;
@@ -269,7 +269,13 @@ export class PartyFormation {
     if (message.accepted) {
       this.teams = this.teams.filter(team => pending.teams.some(accepted => accepted.id === team.id));
       this.status = 'ready';
-    } else this.status = 'forming';
+    } else {
+      this.status = 'forming';
+      for (const id of this.members.keys()) {
+        if (!players.has(id)) this.members.delete(id);
+      }
+      this.chooseHost(players);
+    }
     this.revision++;
     return pending.hostPlayerId;
   }

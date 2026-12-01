@@ -763,8 +763,9 @@ function startPlaylistCountdown(room, fields = {}) {
 }
 
 function removeRoom(room, reason) {
-  clearTimeout(room.formation?.timer);
   if (!room || !roomsById.has(room.roomId)) return;
+  clearTimeout(room.formation?.timer);
+  closeAudience(room);
   clearPlaylistCountdown(room);
   if (room.hostDisconnectTimer) {
     clearTimeout(room.hostDisconnectTimer);
@@ -1548,6 +1549,10 @@ function handleHostMessage(conn, msg) {
     return;
   }
   room.lastSeenMs = Date.now();
+  if (msg.type === 'host.shutdown' || msg.type === 'room.close') {
+    if (conn === room.host) removeRoom(room, msg.reason || 'host_shutdown');
+    return;
+  }
   if (msg.type === 'party.audience.state') {
     if (conn === room.host) handleHostAudience(room,msg);
     return;
@@ -1618,11 +1623,6 @@ function handleHostMessage(conn, msg) {
 
   if (msg.type === 'host.heartbeat') {
     conn.sendJson({ type: 'ack', protocol: protocolVersion, accepted: true, reason: null });
-    return;
-  }
-
-  if (msg.type === 'host.shutdown' || msg.type === 'room.close') {
-    removeRoom(room, msg.reason || 'host_shutdown');
     return;
   }
 
@@ -2092,7 +2092,7 @@ function handleHostFormation(conn, room, msg) {
     formationAck(conn,lobbyId,requestId,accepted,accepted ? '' : 'invalid_organizer');
     if (accepted) broadcastFormation(room);
   } else {
-    const organizer = room.formation.result(msg);
+    const organizer = room.formation.result(msg, room.players);
     if (!organizer) return;
     clearTimeout(room.formation.timer);
     formationAck(room.players.get(organizer)?.conn,lobbyId,requestId,msg.accepted,
@@ -2115,7 +2115,7 @@ function handleClientFormation(conn, room, player, msg) {
     room.host.sendJson({...draft,protocol:protocolVersion});
     formation.timer = setTimeout(() => {
       if (room.formation !== formation) return;
-      const organizer = formation.result({lobbyId:formation.id,requestId:msg.requestId,accepted:false});
+      const organizer = formation.result({lobbyId:formation.id,requestId:msg.requestId,accepted:false}, room.players);
       if (!organizer) return;
       formationAck(room.players.get(organizer)?.conn,formation.id,msg.requestId,false,'host_timeout');
       broadcastFormation(room);
