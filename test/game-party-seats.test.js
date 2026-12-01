@@ -114,6 +114,38 @@ test('a mixed-view draft supports optional mics, a late spectator, and desktop o
   assert.equal((await radio.client.read('party.formation.ack',m=>m.requestId===draft.requestId)).accepted,true);
 });
 
+test('switching companion views preserves a roster identity and checks its available mic at Ready',{timeout:8000},async t=>{
+  const {open,createRoom,phone} = await startRelay(t);
+  const {host,room} = await createRoom();
+  const alice = await phone(room,'Alice',1);
+  const bob = await phone(room,'Bob');
+  const lobbyId = 'switch-views';
+  host.send({type:'party.formation.open',lobbyId,requestId:'open',maxTeams:2,maxPlayersPerTeam:2,
+    maxParticipants:4,betweenRounds:{organizer:alice.identity.playerId,teams:[
+      {id:'blue',name:'Blue',localCount:0,players:[{playerId:alice.identity.playerId,phoneMic:true}]},
+      {id:'red',name:'Red',localCount:0,players:[{playerId:bob.identity.playerId,phoneMic:false}]}
+    ]}});
+  const initial = await host.read('party.formation.state', m => m.lobbyId === lobbyId);
+  assert.equal(initial.participants[0].phoneMic,true);
+  async function switchView(companionView, phoneMic) {
+    const client = await open('client');
+    const {name,playerId,playerToken} = alice.identity;
+    client.send({type:'client.join',displayCode:room.displayCode,name,playerId,playerToken,companionView});
+    assert.equal((await client.read('client.joined')).playerId,playerId);
+    const state = await client.read('party.formation.state', m => m.lobbyId === lobbyId);
+    assert.equal(state.hostPlayerId,playerId);
+    assert.equal(state.participants[0].teamId,'blue');
+    assert.equal(state.participants[0].phoneMic,phoneMic);
+    return {client,state};
+  }
+  await switchView('catalog',false);
+  await switchView('full',true);
+  const {client,state} = await switchView('catalog',false);
+  client.send({type:'party.formation.ready',requestId:'ready',lobbyId,revision:state.revision});
+  const draft = await host.read('party.formation.ready', m => m.requestId === 'ready');
+  assert.equal(draft.teams[0].players[0].phoneMic,false);
+});
+
 test('a phone can claim the last seat in a full 24-by-24 desktop roster',{timeout:10000},async t=>{
   const {createRoom,phone} = await startRelay(t);
   const {host,room} = await createRoom();
