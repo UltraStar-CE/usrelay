@@ -3247,7 +3247,7 @@ async function requestSongState(options = {}) {
 
 const apiRequests = createApiRequests({send, nextId: () => state.commandId++});
 async function requestNativeSongs() {
-  if (state.hostRecovering) return false;
+  if (state.hostRecovering || state.partyQuiz?.sealed) return false;
   if (state.songCatalogInFlight) return false;
   state.songCatalogInFlight = true;
   const roomId = state.roomId;
@@ -3302,7 +3302,7 @@ function scheduleFullSongListRequest(reason = '', delayMs = 1200) {
 }
 
 function ensureCatalogRequested(reason = 'ensure-catalog') {
-  if (!state.roomId || !state.playerId) return;
+  if (!state.roomId || !state.playerId || state.hostRecovering || state.partyQuiz?.sealed) return;
   if (state.songLibraryTransfer || state.songCatalogInFlight) return;
   const key = state.roomId;
   if (state.songCatalogRequestedForRoom === key) return;
@@ -5317,7 +5317,17 @@ state.partySeats = radioView ? null : createPartySeats({
 });
 state.partyAudience = createPartyAudience({panel:document.getElementById('partyAudience'), send:sendRelay});
 state.partyQuiz = createPartyQuiz({panel:document.getElementById('partyQuiz'), send:sendRelay,
-  onSeal:() => { stopPhonePreview(); stopDeviceMusic(); }});
+  onSeal:() => {
+    stopPhonePreview();
+    stopDeviceMusic();
+    if (state.songCatalogInFlight) {
+      state.nativeSongLoadId = null;
+      state.songCatalogInFlight = false;
+      state.songCatalogRequestedForRoom = '';
+      apiRequests.disconnect();
+    }
+  },
+  onUnseal:() => ensureCatalogRequested('quiz-ended')});
 state.partyFormation = createPartyFormation({panel:document.getElementById('partyFormation'),
   identity:()=>state, send:sendRelay, canJoin:!radioView, canUseMic:!radioView});
 

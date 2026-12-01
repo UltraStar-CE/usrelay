@@ -64,8 +64,9 @@ test('phone renders private locks, keeps the other field editable and clears the
   const panel = {querySelector:key => ({form,'[role=timer]':timer,'[role=status]':status})[key],
     parentElement:{classList:{add(){},remove(){}}}};
   let now = 0;
+  const phases = [];
   const quiz = createPartyQuiz({panel,send:message => (sent.push(message),true),requestId:()=> 'guess',
-    clock:()=>now});
+    clock:()=>now, onSeal:() => phases.push('sealed'), onUnseal:() => phases.push('unsealed')});
   quiz.handle({type:'party.quiz.state',...open,eligible:true,lockedFields:[]});
   assert.equal(button.disabled,true);
   elements.artist.value = 'Correct';
@@ -90,7 +91,15 @@ test('phone renders private locks, keeps the other field editable and clears the
   assert.equal(elements.title.disabled,true, 'an in-flight lock is restored after reconnect');
   quiz.handle({type:'party.quiz.state',quizId:open.quizId,phase:'reveal',answer:{artist:'Artist',title:'Title'}});
   assert.equal(status.textContent,'Artist - Title');
+  assert.equal(quiz.sealed,false);
   quiz.handle({type:'party.quiz.state',quizId:open.quizId,phase:'clear'});
   assert.equal(panel.hidden,true);
   assert.equal(elements.artist.value,'');
+  quiz.handle({type:'party.quiz.state',...open,eligible:true,lockedFields:[]});
+  quiz.handle({type:'party.quiz.state',quizId:open.quizId,phase:'closed'});
+  quiz.handle({type:'party.quiz.state',quizId:'old-quiz',phase:'clear'});
+  assert.equal(quiz.sealed,true);
+  quiz.handle({type:'party.quiz.state',quizId:open.quizId,phase:'clear'});
+  assert.equal(quiz.sealed,false);
+  assert.deepEqual(phases,['sealed','sealed','unsealed','sealed','unsealed']);
 });

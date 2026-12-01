@@ -72,6 +72,7 @@ const ui = {
 const state = {
   ws: null,
   hostRecovering: false,
+  catalogRefreshAfterQuiz: false,
   roomId: null,
   displayCode: null,
   playerId: null,
@@ -1585,6 +1586,11 @@ async function hydrateCachedCatalog() {
 
 async function requestCatalog(options = {}) {
   if (!state.ws || state.ws.readyState !== WebSocket.OPEN || !state.playerId || state.hostRecovering || state.catalogInFlight) return false;
+  if (partyQuiz.sealed) {
+    state.catalogRefreshAfterQuiz = true;
+    return false;
+  }
+  state.catalogRefreshAfterQuiz = false;
   const roomId = state.roomId;
   const requestId = shortRequestId('songs');
   state.requestId = requestId;
@@ -1636,7 +1642,17 @@ const partySeats = createPartySeats({
   panel:document.getElementById('partySeats'), identity:()=>state, send
 });
 const partyAudience = createPartyAudience({panel:document.getElementById('partyAudience'), send:send});
-const partyQuiz = createPartyQuiz({panel:document.getElementById('partyQuiz'), send, onSeal:stopPreview});
+const partyQuiz = createPartyQuiz({panel:document.getElementById('partyQuiz'), send,
+  onSeal:() => {
+    stopPreview();
+    if (state.catalogInFlight) {
+      state.catalogRefreshAfterQuiz = true;
+      state.requestId = '';
+      state.catalogInFlight = false;
+      apiRequests.disconnect();
+    }
+  },
+  onUnseal:() => { if (state.catalogRefreshAfterQuiz) requestCatalog({reason:'quiz-ended'}); }});
 const partyFormation = createPartyFormation({panel:document.getElementById('partyFormation'),
   identity:()=>state, send, canUseMic:false});
 
@@ -1651,6 +1667,7 @@ async function handleMessage(message) {
   }
   if (message.type === 'client.joined') {
     state.hostRecovering = false;
+    state.catalogRefreshAfterQuiz = false;
     partySeats.reset();
     partyAudience.reset();
     partyQuiz.reset();
