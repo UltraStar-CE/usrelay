@@ -1,4 +1,4 @@
-export function createPartyQuiz({panel, send, onSeal, clock = () => performance.now(),
+export function createPartyQuiz({panel, send, onSeal, onUnseal, clock = () => performance.now(),
   requestId = () => globalThis.crypto?.randomUUID?.() ||
     ('guess_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2))}) {
   const form = panel.querySelector('form');
@@ -8,6 +8,7 @@ export function createPartyQuiz({panel, send, onSeal, clock = () => performance.
   const fields = ['artist', 'title'];
   const inputs = Object.fromEntries(fields.map(field => [field, form.elements.namedItem(field)]));
   let view, pending, timer, deadline = 0;
+  const sealed = () => view?.phase === 'open' || view?.phase === 'closed';
 
   function reset() {
     clearTimeout(timer);
@@ -64,14 +65,21 @@ export function createPartyQuiz({panel, send, onSeal, clock = () => performance.
     }
   });
 
-  return {reset, handle(message) {
+  return {reset, get sealed() { return sealed(); }, handle(message) {
     if (message.type === 'party.quiz.state') {
-      if (message.phase === 'clear') { reset(); return true; }
+      const wasSealed = sealed();
+      if (message.phase === 'clear') {
+        if (view?.quizId !== message.quizId) return true;
+        reset();
+        if (wasSealed) onUnseal?.();
+        return true;
+      }
       if (view?.quizId !== message.quizId) reset();
       const nextDeadline = clock() + Number(message.remainingMs || 0);
       deadline = deadline ? Math.min(deadline, nextDeadline) : nextDeadline;
-      if (!view && ['open', 'closed'].includes(message.phase)) onSeal?.();
       view = {...message, fields:message.fields || [], lockedFields:message.lockedFields || []};
+      if (!wasSealed && sealed()) onSeal?.();
+      else if (wasSealed && !sealed()) onUnseal?.();
       paint();
       return true;
     }
