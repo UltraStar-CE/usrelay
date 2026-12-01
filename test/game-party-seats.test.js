@@ -474,6 +474,30 @@ test('native audience windows authenticate ballots, retain reconnect votes and s
   assert.deepEqual((await empty.host.read('party.audience.result', m => m.closed)).counts,[0,0]);
 });
 
+test('a host can shut down a room during a private quiz', {timeout:5000}, async t => {
+  const {createRoom, phone} = await startRelay(t);
+  const {host, room} = await createRoom();
+  const {client, identity} = await phone(room, 'Participant', 1);
+  host.send({type:'party.quiz.state', quizId:'shutdown', phase:'open', fields:['title'],
+    eligiblePlayerIds:[identity.playerId], remainingMs:60000});
+  await client.read('party.quiz.state', msg => msg.phase === 'open');
+  host.send({type:'host.shutdown'});
+  await client.read('error', msg => msg.code === 'room.closed');
+});
+
+test('room shutdown closes the active audience window before disconnecting clients', {timeout:5000}, async t => {
+  const {createRoom, phone} = await startRelay(t);
+  const {host, room} = await createRoom();
+  const {client} = await phone(room, 'Spectator');
+  host.send({type:'party.audience.state', phase:'open', kind:'reaction', id:'open-window',
+    durationMs:60000, targets:['Singer']});
+  await client.read('party.audience.state', msg => msg.id === 'open-window' && msg.remainingMs > 0);
+  host.send({type:'room.close'});
+  await client.read('error', msg => msg.code === 'room.closed');
+  assert(client.messages.some(msg => msg.type === 'party.audience.state' &&
+    msg.id === 'open-window' && msg.remainingMs === 0));
+});
+
 test('declared audience targets, reaction bursts and phrase boundaries stay scoped to their windows', {timeout:10000}, async t => {
   const {createRoom, phone} = await startRelay(t);
   const {host, room} = await createRoom();

@@ -37,8 +37,32 @@ test('between-round roster seeds stable teams, protects local seats, and retires
     ['red',0,[{playerId:'d',name:'Dana',phoneMic:false}]]
   ]);
   assert.equal(act(dana,'join',{spectator:true}).reason,'lobby_busy');
-  assert.equal(formation.result({lobbyId:'intermission',requestId:'ready',accepted:true}),'a');
+  assert.equal(formation.result({lobbyId:'intermission',requestId:'ready',accepted:true}, players),'a');
   assert.deepEqual(formation.snapshot(players).teams.map(team=>team.id),['blue','red']);
+});
+
+test('a rejected Ready removes departed identities and preserves resumable members', () => {
+  const organizer = {playerId:'a',name:'Organizer',conn:{}};
+  const removed = {playerId:'b',name:'Removed',conn:{}};
+  const remaining = {playerId:'c',name:'Remaining',conn:{}};
+  const players = new Map([['a', organizer], ['b', removed], ['c', remaining]]);
+  const formation = PartyFormation.open({lobbyId:'fixture',maxTeams:2,maxPlayersPerTeam:2,maxParticipants:4});
+  const act = (who, action, fields = {}) => formation.apply(who,{
+    type:'party.formation.'+action,lobbyId:'fixture',revision:formation.revision,requestId:'ready',...fields
+  },players);
+  for (const player of players.values()) assert.deepEqual(act(player,'join'), {});
+  for (const name of ['Blue','Red']) assert.deepEqual(act(organizer,'name',{name}), {});
+  assert.deepEqual(act(organizer,'team',{teamId:'team-1'}), {});
+  for (const player of [removed, remaining]) assert.deepEqual(act(player,'team',{teamId:'team-2'}), {});
+  assert(act(organizer,'ready').draft);
+  players.delete(removed.playerId);
+  assert.equal(formation.remove(removed.playerId,players), false);
+  remaining.conn = null;
+  assert.equal(formation.result({lobbyId:'fixture',requestId:'ready',accepted:false}, players), 'a');
+  assert.equal(formation.members.has(removed.playerId), false);
+  assert.equal(act(organizer,'ready').reason, 'player_disconnected');
+  remaining.conn = {};
+  assert(act(organizer,'ready').draft);
 });
 
 test('a new team can replace a deserted team without inheriting its standings', () => {
