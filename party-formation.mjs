@@ -8,6 +8,7 @@ const validId = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,64}$/.te
 const limit = (value, upper) => Number.isInteger(value) && value >= 2 && value <= upper;
 const named = value => typeof value === 'string' && value.trim().length >= 1 &&
   value.trim().length <= 32 && !/[\p{Cc}\p{Cf}]/u.test(value);
+const usesPhoneMic = (member, player) => member.phoneMic && player?.companionView === 'full';
 
 function roundSchema(schema) {
   if (!schema || typeof schema.label !== 'string' || !Array.isArray(schema.options) ||
@@ -143,7 +144,7 @@ export class PartyFormation {
         const player = players.get(playerId);
         return {playerId,name:player?.name || '',connected:Boolean(player?.conn && !player.conn.closed),
           spectator:member.spectator || player?.role === 'spectator',
-          teamId:member.teamId,phoneMic:member.phoneMic};
+          teamId:member.teamId,phoneMic:usesPhoneMic(member,player)};
       })};
   }
 
@@ -197,7 +198,7 @@ export class PartyFormation {
           [...this.members.values()].filter(value => value.teamId === teamId).length + (target.localCount || 0) >= this.maxPlayersPerTeam)
         return {reason:'team_full'};
       member.teamId = teamId;
-      if (typeof message.phoneMic === 'boolean') member.phoneMic = message.phoneMic && actor.companionView === 'full';
+      if (actor.companionView === 'full' && typeof message.phoneMic === 'boolean') member.phoneMic = message.phoneMic;
     } else if (action === 'party.formation.remove') {
       if (!this.betweenRounds || !isHost) return {reason:'organizer_required'};
       const target = players.get(message.targetPlayerId);
@@ -243,7 +244,10 @@ export class PartyFormation {
         ...(this.betweenRounds && {localCount:team.localCount}),
         players:[...this.members].filter(([playerId,value]) => value.teamId === team.id &&
           !value.spectator && players.get(playerId)?.role !== 'spectator')
-          .map(([playerId,value]) => ({playerId,name:players.get(playerId)?.name || '',phoneMic:value.phoneMic}))
+          .map(([playerId,member]) => {
+            const player = players.get(playerId);
+            return {playerId,name:player?.name || '',phoneMic:usesPhoneMic(member,player)};
+          })
       })).filter(team => team.players.length || team.localCount);
       if (teams.length < 2) return {reason:'need_teams'};
       if (teams.some(team => team.players.some(({playerId}) => {

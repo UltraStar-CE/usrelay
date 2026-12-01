@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {PartyFormation} from '../party-formation.mjs';
 
 test('between-round roster seeds stable teams, protects local seats, and retires empty teams on Ready', () => {
-  const alice={playerId:'a',name:'Alice',conn:{}};
+  const alice={playerId:'a',name:'Alice',companionView:'full',conn:{}};
   const bob={playerId:'b',name:'Bob',conn:{}};
   const carol={playerId:'c',name:'Carol',conn:null};
   const dana={playerId:'d',name:'Dana',conn:{}};
