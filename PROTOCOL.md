@@ -51,6 +51,12 @@ disconnect rejection. A timeout means the outcome is unknown. Do not replay
 On host recovery the relay reconciles `api.state`, `continuous.state` and
 `song.results` before resuming Party orchestration. The game owns advancement.
 
+On phone disconnect or heartbeat expiry, the native host receives
+`player.disconnected` with `roomId` and `playerId`. The player can still resume
+with their token during the grace period. An authenticated resume refreshes the
+host through `remote.players.snapshot`. If the grace period expires,
+`player.left` removes the player.
+
 ## Catalog and performance identity
 
 `song.list` accepts `offset`, `limit` (1..100) and, after the first page,
