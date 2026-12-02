@@ -56,20 +56,43 @@ function nextMessage(socket,predicate){return new Promise(resolve=>{
  socket.addEventListener('message',listener);
 });}
 
-test('expired phone heartbeat can authenticate its existing slot, but invalid credentials cannot create a replacement',{timeout:6000},async t=>{
+test('phone disconnects immediately reach the host without losing authenticated resume',{timeout:6000},async t=>{
  const reservation=net.createServer().listen(0,'127.0.0.1');await once(reservation,'listening');
  const port=reservation.address().port;await new Promise(resolve=>reservation.close(resolve));
- const server=spawn(process.execPath,['server.js'],{env:{...process.env,USDX_BIND:'127.0.0.1',USDX_PORT:String(port),USDX_PLAYER_HEARTBEAT_TIMEOUT_MS:'400'},stdio:['ignore','pipe','pipe']});t.after(()=>server.kill());
+ const server=spawn(process.execPath,['server.js'],{env:{...process.env,USDX_BIND:'127.0.0.1',USDX_PORT:String(port),USDX_PLAYER_HEARTBEAT_TIMEOUT_MS:'800'},stdio:['ignore','pipe','pipe']});t.after(()=>server.kill());
  await new Promise(resolve=>server.stdout.on('data',data=>{if(String(data).includes('server.listen'))resolve();}));
  const host=new WebSocket(`ws://127.0.0.1:${port}/ws/host`);t.after(()=>host.close());await once(host,'open');
  const created=nextMessage(host,m=>m.type==='room.created');host.send(JSON.stringify({type:'host.hello',protocol:1,maxPlayers:2}));const room=await created;
+ const departures=[];
+ host.addEventListener('message',event=>{
+   const message=JSON.parse(event.data);
+   if(message.type==='player.disconnected'||message.type==='player.left') departures.push(message);
+ });
+ const timedOut=nextMessage(host,m=>m.type==='player.disconnected');
  const phone=new WebSocket(`ws://127.0.0.1:${port}/ws/client`);t.after(()=>phone.close());await once(phone,'open');
  const joined=nextMessage(phone,m=>m.type==='client.joined');phone.send(JSON.stringify({type:'client.join',protocol:1,displayCode:room.displayCode,name:'Singer',preferredSlot:2}));const player=await joined;
+ const expectedDisconnect={type:'player.disconnected',protocol:1,roomId:room.roomId,playerId:player.playerId};
  await nextMessage(phone,m=>m.reason==='heartbeat_timeout');
+ assert.deepEqual(await timedOut,expectedDisconnect);
  const replacement=new WebSocket(`ws://127.0.0.1:${port}/ws/client`);t.after(()=>replacement.close());await once(replacement,'open');
  const rejected=nextMessage(replacement,m=>m.code==='client.session_expired');replacement.send(JSON.stringify({type:'client.join',protocol:1,displayCode:room.displayCode,playerId:player.playerId,playerToken:'invalid'}));await rejected;
+ const hostResume=nextMessage(host,m=>m.type==='remote.players.snapshot'&&m.players.some(p=>p.playerId===player.playerId&&p.connected));
  const resumed=nextMessage(replacement,m=>m.type==='client.joined');replacement.send(JSON.stringify({type:'client.join',protocol:1,displayCode:room.displayCode,playerId:player.playerId,playerToken:player.playerToken}));const result=await resumed;
  assert.equal(result.resumed,true);assert.equal(result.playerId,player.playerId);assert.equal(result.slot,2);
+ assert.equal((await hostResume).players.find(p=>p.playerId===player.playerId).slot,2);
+
+ const latest=new WebSocket(`ws://127.0.0.1:${port}/ws/client`);t.after(()=>latest.close());await once(latest,'open');
+ const replaced=once(replacement,'close');
+ const liveResume=nextMessage(host,m=>m.type==='remote.players.snapshot'&&m.players.some(p=>p.playerId===player.playerId&&p.connected));
+ const liveJoined=nextMessage(latest,m=>m.type==='client.joined');
+ latest.send(JSON.stringify({type:'client.join',protocol:1,displayCode:room.displayCode,playerId:player.playerId,playerToken:player.playerToken}));
+ await Promise.all([replaced,liveResume,liveJoined]);
+ assert.deepEqual(departures,[expectedDisconnect],'replacing a live socket must not disconnect the active player');
+
+ const closed=nextMessage(host,m=>m.type==='player.disconnected');
+ latest.close();
+ assert.deepEqual(await closed,expectedDisconnect);
+ assert.deepEqual(departures,[expectedDisconnect,expectedDisconnect],'each real disconnect is sent once without ending the resumable session');
 });
 test('temporary host loss retains phone identity and announces authenticated resume before permanent closure',{timeout:6000},async t=>{
  const reservation=net.createServer().listen(0,'127.0.0.1');await once(reservation,'listening');

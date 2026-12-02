@@ -2981,6 +2981,7 @@ class WebSocketConnection {
   }
 
   onData(chunk) {
+    if (this.closed) return;
     this.buffer = Buffer.concat([this.buffer, chunk]);
     while (this.buffer.length >= 2) {
       const b0 = this.buffer[0];
@@ -3100,6 +3101,12 @@ class WebSocketConnection {
         return;
       }
       player.conn = null;
+      room.host?.sendJson({
+        type: 'player.disconnected',
+        protocol: protocolVersion,
+        roomId: room.roomId,
+        playerId: player.playerId
+      });
       updateReactionEligibility(room, player, false);
       if (room.formation) broadcastFormation(room);
       room.partySeatClaims.delete(player.playerId);
@@ -3468,12 +3475,15 @@ setInterval(() => {
     }
     for (const player of [...room.players.values()]) {
       if (playerHeartbeatExpired(player, now)) {
+        const {conn} = player;
         log('player.heartbeat_expired', { roomId: room.roomId, playerId: player.playerId,
           lastSeenMs: player.lastSeenMs, lastHeartbeatMs: player.lastHeartbeatMs || null,
-          bufferedInputBytes:player.conn.buffer.length, socketBytesRead:player.conn.socket.bytesRead,
-          socketBytesWritten:player.conn.socket.bytesWritten, closing:player.conn.closing });
-        player.conn.sendJson({type:'error',protocol:protocolVersion,reason:'heartbeat_timeout'});
-        player.conn.close();
+          bufferedInputBytes:conn.buffer.length, socketBytesRead:conn.socket.bytesRead,
+          socketBytesWritten:conn.socket.bytesWritten, closing:conn.closing });
+        conn.sendJson({type:'error',protocol:protocolVersion,reason:'heartbeat_timeout'});
+        conn.close();
+        // The socket may remain half-open after the client stops responding.
+        conn.onClose();
       }
     }
   }
