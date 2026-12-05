@@ -9,9 +9,9 @@ transitions. The relay serves the companion and connects it to the game.
 
 1. In USCE, enable the relay in Options > Network. Open the room link shown by
    the game, or enter its room code in the companion.
-2. Use the view enabled by the host: **Full client**, **Catalog**, or **Radio**.
-   The room link opens the host's default. A link such as
-   `/ABCD?view=radio` requests a specific view when the host permits it.
+2. The room link opens the view selected in the game: **Full client**,
+   **Catalog**, or **Radio**. If the game switches views, the companion
+   follows using the same room identity. Older games may offer more than one view.
 3. In the Full client, choose an available microphone slot and press **Start
    Mic**, then grant browser microphone permission. Local microphone slots
    reported as occupied by the game cannot be claimed from a phone.
@@ -26,7 +26,10 @@ the room link.
 - **Full client** provides phone microphones, remote controls, song browsing,
   and Party features. Controllers can save singer names, difficulty and photo
   references in their browser for reuse. Photos remain on the relay where they
-  were uploaded.
+  were uploaded. Game administration is available through the optional Admin
+  tab for the room controller. In supported games the first phone to join is
+  the controller, and another connected phone takes over if it leaves. Phone
+  and connection preferences are in Settings.
 - **Catalog** browses and searches the game's song library. Likes, performance
   requests, and text-only song wishes serve different purposes. Wishes never
   add songs to the game library or playback queue.
@@ -41,6 +44,14 @@ and still requires a network connection. Permissions, saved profiles, and recove
 data are scoped to the browser and site.
 
 ### Party requests and recovery
+
+When the game opens team setup, choose **Join as a singer**. In the
+phone-led setup you can switch teams or create your own team. Joining
+uses a game microphone by default. From the Full client you can request
+your phone as a mic after joining. The game assigns microphones before
+the round. If you arrive later, choose **Join next round** when the game
+offers signup on the results screen. The game opens the next-round
+roster for the organizer to confirm.
 
 A performance request can be voted on or withdrawn independently of a song like.
 Requests start in insertion order, and controllers can reorder them. With native

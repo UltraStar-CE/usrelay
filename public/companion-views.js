@@ -1,5 +1,15 @@
 const labels = {full: 'Full client', catalog: 'Catalog', radio: 'Radio'};
 
+export function followCompanionView(message, current, location = window.location) {
+  const {displayCode, view} = message;
+  if (!/^[A-Z2-9]{4}$/.test(displayCode || '')) return false;
+  if (view && (!Object.hasOwn(labels, view) || view === current)) return false;
+  const path = '/' + displayCode;
+  if (!view && location.pathname === path && !location.search) return false;
+  location.replace(path);
+  return true;
+}
+
 export function renderCompanionViews(code, policy, current) {
   const nav = document.getElementById('companionViews');
   nav.replaceChildren();

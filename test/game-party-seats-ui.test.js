@@ -12,7 +12,7 @@ test('the phone roster works without secure-context IDs and recovers after rejec
   Object.defineProperty(globalThis, 'crypto', {configurable:true, value:{}});
   try {
     const micLabel = {};
-    const mic = {checked:true, closest:() => micLabel};
+    const mic = {checked:true, closest:() => micLabel, addEventListener(_name, change) { this.change = change; }};
     const status = {};
     const button = {addEventListener(_name, click) { this.click = click; }};
     const choices = {
@@ -52,10 +52,20 @@ test('the phone roster works without secure-context IDs and recovers after rejec
     assert.equal(button.disabled, false);
     player.slot = 2;
     seats.render();
-    assert.equal(micLabel.hidden, false);
+    assert.equal(micLabel.hidden, true, 'mic activation is separate from joining');
     button.click();
+    assert.equal(request.phoneMic, false, 'a singer with an available phone slot still joins without mic');
+    seats.handle({type:'party.seats', revision:5, seats:[
+      {seatId:'1/1', name:'Singer', teamName:'Blue', playerId:'joined', phoneMic:false}
+    ]});
+    seats.handle({type:'party.seat.ack', requestId:request.requestId, accepted:true});
+    assert.equal(micLabel.hidden, false);
+    assert.equal(mic.checked, false);
+    mic.checked = true;
+    mic.change();
     assert.equal(request.phoneMic, true);
-    seats.handle({type:'party.seats', revision:5, seats:[]});
+    assert.equal(request.seatId, '1/1');
+    seats.handle({type:'party.seats', revision:6, seats:[]});
     assert.equal(panel.hidden, true);
     assert.equal(status.textContent, '');
   } finally {
