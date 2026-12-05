@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>UltraStar Relay</title>
     <link rel="stylesheet" href="/style.css">
+    <link rel="stylesheet" href="/party-formation.css">
     <link rel="manifest" href="/manifest.webmanifest">
     <meta name="theme-color" content="#111316">
     <meta name="apple-mobile-web-app-capable" content="yes">
@@ -15,7 +16,6 @@
     <main class="shell">
       <section id="joinScreen" class="screen">
         <div class="brand">UltraStar Relay</div>
-        <p class="fine" id="radioEntry"><a href="/?view=radio">Open radio / lyrics display</a></p>
         <form id="joinForm" class="join-form">
           <label>
             Room code
@@ -73,29 +73,43 @@
           </div>
           <label class="check-row"><input id="radioShowScores" type="checkbox">Show native scores</label>
           <p id="radioStatus" role="status">The native game supplies playback, lyrics and scores. This view never captures a microphone.</p>
-          <a href="/">Return to Relay</a>
+        </section>
+        <section id="partyFormationSignup" class="panel" aria-labelledby="partySignupTitle" hidden>
+          <h2 id="partySignupTitle">Next round signup</h2>
+          <p role="status"></p>
+          <button type="button">Join next round</button>
         </section>
         <section id="partyFormation" class="panel" hidden>
-          <h2>Form teams</h2>
+          <h2>Join the Party</h2>
+          <p data-formation-join-help></p>
+          <button type="button" data-formation-join>Join as a singer</button>
           <p data-formation-role></p>
-          <ul data-formation-players></ul>
           <label>Team <select data-formation-team></select></label>
-          <label class="check-row"><input type="checkbox" data-formation-mic> Use this phone's mic</label>
-          <button type="button" data-formation-join>Join as player</button>
-          <button type="button" data-formation-observe>Watch as spectator</button>
-          <div data-formation-organizer hidden>
-            <button type="button" data-formation-ready>Ready</button>
+          <div data-formation-mic-choice hidden>
+            <label class="check-row"><input type="checkbox" data-formation-mic> Request this phone as your mic</label>
+            <small>The game assigns microphones before the round. Start your mic from the Mic tab when assigned.</small>
+          </div>
+          <form data-formation-create hidden>
+            <label>New team name <input maxlength="32" required></label>
+            <button type="submit" class="secondary">Create and join team</button>
+          </form>
+          <ul data-formation-players></ul>
+          <button type="button" class="secondary" data-formation-observe>Watch as spectator</button>
+          <details data-formation-organizer hidden>
+            <summary>Organizer settings</summary>
             <label>Team to edit <select></select></label>
             <label>Team name <input maxlength="32"></label>
-            <button type="button" data-formation-save>Save team name</button>
-          </div>
+            <button type="button" class="secondary" data-formation-save>Save team name</button>
+          </details>
+          <button type="button" data-formation-ready hidden>Confirm teams</button>
           <p role="status"></p>
         </section>
         <section id="partySeats" class="panel" hidden>
-          <h2>Join a game team</h2>
+          <h2>Join the Party</h2>
+          <p data-party-seat-help></p>
           <label>Team and singer <select></select></label>
-          <label class="check-row" hidden><input type="checkbox"> Use this phone's mic</label>
-          <button type="button" disabled>Join seat</button>
+          <button type="button" disabled>Join as a singer</button>
+          <label class="check-row" hidden><input type="checkbox"> Request this phone as your mic</label>
           <p role="status"></p>
         </section>
         <label class="check-row"><input type="checkbox" data-choir-opt-in> Show backing choir rehearsal cues</label>
@@ -104,7 +118,7 @@
           <button type="button" class="tab active" data-tab="mic"><img class="action-icon" src="/icons/microphone.svg" alt=""><span class="action-label">Mic</span><span id="routeWarning" class="route-status" role="status" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 2 23 22H1Z"/><path stroke="#422f08" stroke-width="2" d="M12 9v6m0 2v2"/></svg> Server</span></button>
           <button type="button" class="tab" data-tab="songs"><img class="action-icon" src="/icons/music.svg" alt=""><span class="action-label">Songs</span></button>
           <button type="button" class="tab" data-tab="party"><img class="action-icon" src="/icons/users.svg" alt=""><span class="action-label">Party</span></button>
-          <button type="button" class="tab hidden" data-tab="control"><img class="action-icon" src="/icons/gamepad.svg" alt=""><span class="action-label">Control</span></button>
+          <button type="button" class="tab hidden" data-tab="control"><img class="action-icon" src="/icons/gamepad.svg" alt=""><span class="action-label">Admin</span></button>
           <button type="button" class="tab" data-tab="settings"><img class="action-icon" src="/icons/gear.svg" alt=""><span class="action-label">Settings</span></button>
           <button type="button" id="lockBar" class="lock-bar icon-action hidden" aria-label="Lock screen" title="Lock screen"><img class="action-icon" src="/icons/lock.svg" alt=""><span class="action-label">Lock</span></button>
         </div>
@@ -211,55 +225,10 @@
         <section id="partyPanel" class="panel tab-panel hidden">
           <section class="remote-list">
             <div class="section-head">
-              <strong>Party Mode</strong>
-              <span id="partyStatusLabel" class="muted">Idle</span>
-            </div>
-            <div class="party-actions">
-              <button type="button" id="partyStartButton">Start</button>
-              <button type="button" id="partyFindMatchButton" class="secondary">Find Match</button>
-              <button type="button" id="partyConfirmButton" disabled>Confirm next song</button>
-              <button type="button" id="partySkipButton" class="danger-soft">Skip</button>
-              <button type="button" id="partyStopButton" class="secondary">Stop</button>
-            </div>
-            <label class="input-row">
-              Match players
-              <input id="partyMinPlayersInput" type="number" min="1" max="12" step="1" value="2">
-            </label>
-            <label class="check-row">
-              <input id="partyEndlessInput" type="checkbox">
-              Endless random songs
-            </label>
-            <details class="party-playback-options">
-              <summary>Continuous playback</summary>
-              <p class="fine">The game manages each screen and advances to the next song. Manual waits for you to continue; Skip hides the screen. Changes apply when the next session starts.</p>
-              <p class="fine">Choose Manual for player setup to confirm each song below. The game owns timing and transitions.</p>
-              <label class="input-row select-row">Player setup <select id="partyPlayerSetupInput" data-party-playback="playerSetupSeconds"></select></label>
-              <label class="input-row select-row">Song results <select id="partyResultsInput" data-party-playback="resultSeconds"></select></label>
-              <label class="input-row select-row">High scores <select id="partyHighScoresInput" data-party-playback="highScoreSeconds"></select></label>
-              <label class="input-row select-row">Song display <select id="partySongDisplayInput" data-party-playback="songDisplay">
-                <option value="">Use game setting</option><option value="0">Lyrics + progress</option><option value="1">Lyrics only</option><option value="2">Progress only</option><option value="3">Nothing</option>
-              </select></label>
-              <label class="input-row select-row">Singing display <select id="partySingingDisplayInput" data-party-playback="singingDisplay">
-                <option value="">Use game setting</option><option value="0">Full</option><option value="1">Notes + player info</option><option value="2">Notes only</option><option value="3">Player info only</option><option value="4">Nothing</option>
-              </select></label>
-            </details>
-            <label class="input-row select-row">
-              Random source
-              <select id="partySourceInput">
-                <option value="all">All Songs</option>
-                <option value="playlist">Current Playlist</option>
-              </select>
-            </label>
-            <div class="song-command-row">
-              <button type="button" id="partySaveButton">Save Settings</button>
-              <button type="button" id="partyResetLeaderboardButton" class="secondary">Reset Scores</button>
-            </div>
-          </section>
-          <section class="remote-list">
-            <div class="section-head">
               <strong>Now / Next</strong>
               <span id="partyPhaseLabel" class="muted">--</span>
             </div>
+            <button type="button" id="partyConfirmButton" hidden disabled>Confirm next song</button>
             <ul id="partyQueueList" class="playlist-item-list"></ul>
           </section>
           <section class="remote-list">
@@ -313,6 +282,57 @@
             <strong id="controllerStatusLabel">role: -</strong>
             <button type="button" id="releaseControllerButton" class="danger hidden">Release Control</button>
           </div>
+          <details class="remote-list">
+            <summary>Party controls</summary>
+            <div class="section-head">
+              <span id="partyStatusLabel" class="muted">Idle</span>
+            </div>
+            <div class="party-actions">
+              <button type="button" id="partyStartButton">Start</button>
+              <button type="button" id="partyFindMatchButton" class="secondary">Find Match</button>
+              <button type="button" id="partySkipButton" class="danger-soft">Skip</button>
+              <button type="button" id="partyStopButton" class="secondary">Stop</button>
+            </div>
+            <label class="input-row">
+              Match players
+              <input id="partyMinPlayersInput" type="number" min="1" max="12" step="1" value="2">
+            </label>
+            <label class="check-row">
+              <input id="partyEndlessInput" type="checkbox">
+              Endless random songs
+            </label>
+            <details class="party-playback-options">
+              <summary>Continuous playback</summary>
+              <p class="fine">The game manages each screen and advances to the next song. Manual waits for you to continue; Skip hides the screen. Changes apply when the next session starts.</p>
+              <p class="fine">Choose Manual for player setup to confirm each song below. The game owns timing and transitions.</p>
+              <label class="input-row select-row">Player setup <select id="partyPlayerSetupInput" data-party-playback="playerSetupSeconds"></select></label>
+              <label class="input-row select-row">Song results <select id="partyResultsInput" data-party-playback="resultSeconds"></select></label>
+              <label class="input-row select-row">High scores <select id="partyHighScoresInput" data-party-playback="highScoreSeconds"></select></label>
+              <label class="input-row select-row">Song display <select id="partySongDisplayInput" data-party-playback="songDisplay">
+                <option value="">Use game setting</option><option value="0">Lyrics + progress</option><option value="1">Lyrics only</option><option value="2">Progress only</option><option value="3">Nothing</option>
+              </select></label>
+              <label class="input-row select-row">Singing display <select id="partySingingDisplayInput" data-party-playback="singingDisplay">
+                <option value="">Use game setting</option><option value="0">Full</option><option value="1">Notes + player info</option><option value="2">Notes only</option><option value="3">Player info only</option><option value="4">Nothing</option>
+              </select></label>
+            </details>
+            <label class="input-row select-row">
+              Random source
+              <select id="partySourceInput">
+                <option value="all">All Songs</option>
+                <option value="playlist">Current Playlist</option>
+              </select>
+            </label>
+            <div class="song-command-row">
+              <button type="button" id="partySaveButton">Save Settings</button>
+              <button type="button" id="partyResetLeaderboardButton" class="secondary">Reset Scores</button>
+            </div>
+          </details>
+          <details class="remote-list">
+            <summary>Mic rooms</summary>
+            <label for="capacityInput">Available remote slots <span id="capacityValueLabel" class="muted">6 slots</span></label>
+            <input id="capacityInput" type="range" min="1" max="12" step="1" value="6">
+            <p id="capacityStatus" class="fine"></p>
+          </details>
           <form id="controllerRoleForm" class="song-search-form hidden">
             <button type="submit">Acquire Control</button>
           </form>
@@ -500,10 +520,14 @@
               <button id="gestureConfirm" type="button" hidden>Confirm detected action</button>
               <button id="gestureCancel" type="button" class="secondary" hidden>Cancel</button>
             </details>
-            <div class="room-settings-row">
-              <span id="roomSettingsLabel" class="muted">Room ----</span>
-              <button type="button" id="changeRoomButton" class="secondary">Change Room</button>
-            </div>
+            <details>
+              <summary>Connection</summary>
+              <div class="room-settings-row">
+                <span id="roomSettingsLabel" class="muted">Room ----</span>
+                <button type="button" id="changeRoomButton" class="secondary">Change room</button>
+              </div>
+            </details>
+            <button type="button" id="leaveRoomButton" class="secondary" hidden>Leave room</button>
             <label class="check-row">
               <input id="wakeLockInput" type="checkbox">
               Keep screen awake
@@ -516,9 +540,9 @@
               <input id="controlOnlyInput" type="checkbox">
               Use without a microphone
             </label>
-            <label class="check-row">
+            <label id="adminControlsPreference" class="check-row" hidden>
               <input id="showAdminControlsInput" type="checkbox">
-              Show admin Control tab
+              Show game admin controls
             </label>
             <label class="check-row">
               <input id="preferTextLabelsInput" type="checkbox">
@@ -542,14 +566,6 @@
               <div><dt>Buffer</dt><dd id="deviceMusicReadyValue">--</dd></div>
             </dl>
             </details>
-          </section>
-          <section class="remote-list">
-            <div class="section-head">
-              <strong>Mic Rooms</strong>
-              <span id="capacityValueLabel" class="muted">6 slots</span>
-            </div>
-            <input id="capacityInput" type="range" min="1" max="12" step="1" value="6">
-            <p id="capacityStatus" class="fine">Controllers can change the number of available remote mic rooms.</p>
           </section>
           <section class="remote-list">
             <div class="section-head">

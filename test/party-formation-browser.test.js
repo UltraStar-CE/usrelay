@@ -18,7 +18,7 @@ class Element {
   before(element) { this.previous = element; }
 }
 
-test('saved organizer preferences require an explicit action by the current organizer', () => {
+function setupFormation() {
   const stored = new Map([['usce.party.organizerPreferences.v1', JSON.stringify({choir:2, cues:3})]]);
   const document = {
     createElement: () => new Element(document),
@@ -32,39 +32,82 @@ test('saved organizer preferences require an explicit action by the current orga
   const panel = document.createElement();
   panel.parentElement = {classList:{toggle(){}}};
   panel.childrenBySelector = new Map(['h2', '[role=status]', ...[
-    'role', 'players', 'join', 'observe', 'team', 'mic', 'organizer',
+    'role', 'players', 'join', 'observe', 'team', 'mic', 'organizer', 'mic-choice', 'ready', 'create', 'join-help',
   ].map(name => `[data-formation-${name}]`)].map(name => [name, document.createElement()]));
   const organizer = panel.querySelector('[data-formation-organizer]');
-  organizer.childrenBySelector = new Map(['select', 'input', '[data-formation-save]', '[data-formation-ready]']
+  organizer.childrenBySelector = new Map(['select', 'input', '[data-formation-save]']
     .map(name => [name, document.createElement()]));
+  const create = panel.querySelector('[data-formation-create]');
+  create.childrenBySelector = new Map(['input','button']
+    .map(name => [name, document.createElement()]));
+  const signup = document.createElement();
+  signup.childrenBySelector = new Map(['button','[role=status]'].map(name => [name, document.createElement()]));
+  document.getElementById = () => signup;
   const sent = [];
   const ui = createPartyFormation({panel, identity:()=>({playerId:'local'}),
-    send: message => { sent.push(message); return false; }, canUseMic:true});
+    send: message => { sent.push(message); return true; }, canUseMic:true});
+  return {stored,panel,organizer,signup,sent,ui};
+}
+
+test('new organizers restore compatible preferences and remember accepted changes on this device', () => {
+  const {stored,panel,organizer,sent,ui} = setupFormation();
   const view = {
     type:'party.formation.state', status:'forming', lobbyId:'lobby', revision:1,
-    participants:[], teams:[], roundDefaults:{choir:0, cues:0},
+    formTeamsTogether:true, offerPreferences:true, minTeams:1,
+    participants:[{playerId:'local',connected:true,teamId:'team-1'}], teams:[{id:'team-1',name:'Team 1'}],
+    roundDefaults:{choir:0, cues:0},
     roundSchema:{label:'Settings', options:[
       {key:'choir', label:'Choir', values:[{value:0,label:'Off'}, {value:1,label:'Rehearsal'}]},
       {key:'cues', label:'Cues', values:[{value:0,label:'All'}, {value:3,label:'None'}]},
     ]},
   };
-  const settings = organizer.querySelector('[data-formation-ready]').previous;
-  const [save, apply] = settings.children[2].children;
-
+  const [fields, apply] = organizer.children[0].children;
   ui.handle({...view, hostPlayerId:'other'});
   assert.equal(apply.disabled,true);
   apply.handlers.click();
   assert.deepEqual(sent,[]);
-  ui.handle({...view, hostPlayerId:'local'});
-  assert.equal(apply.disabled,false);
+  ui.handle({...view, hostPlayerId:'local', offerPreferences:false});
   assert.deepEqual(sent,[], 'taking over a lobby must keep its existing settings');
-  apply.handlers.click();
+  assert.equal(panel.querySelector('[data-formation-ready]').disabled,false,'a single participant can confirm');
+  ui.handle({...view, lobbyId:'new', hostPlayerId:'local'});
   assert.equal(sent.length,1);
   assert.deepEqual(sent[0].values,{cues:3}, 'omit incompatible values from this game schema');
-  save.handlers.click();
-  assert.deepEqual(JSON.parse(stored.values().next().value),view.roundDefaults);
-  ui.handle({...view, hostPlayerId:'local', betweenRounds:true});
-  assert.equal(settings.children[2].hidden,true);
-  apply.handlers.click();
-  assert.equal(sent.length,1);
+  ui.handle({type:'party.formation.ack',lobbyId:'new',requestId:sent[0].requestId,accepted:true});
+  const restored = {...view,lobbyId:'new',hostPlayerId:'local', revision:2,
+    offerPreferences:false,roundDefaults:{choir:0,cues:3}};
+  ui.handle(restored);
+  const checkbox = fields.children[0].children[0];
+  assert.equal(checkbox.type,'checkbox');
+  checkbox.checked = true;
+  checkbox.handlers.change();
+  ui.handle({type:'party.formation.ack',lobbyId:'new',requestId:sent[1].requestId,accepted:true});
+  ui.handle({...restored,revision:3,roundDefaults:{choir:1,cues:3}});
+  assert.deepEqual(JSON.parse(stored.values().next().value),{choir:1,cues:3});
+  ui.reset();
+});
+
+test('late singers can wait, request the next round and join the opened roster without a phone mic', () => {
+  const {signup,sent,ui} = setupFormation();
+  const button = signup.querySelector('button');
+  const availability = {type:'party.formation.availability',status:'waiting',revision:1,eligible:true};
+  ui.handle(availability);
+  assert.equal(signup.hidden,false);
+  assert.equal(button.hidden,true);
+  ui.handle({...availability,status:'available',revision:2,eligible:false});
+  assert.equal(signup.hidden,true,'existing singers do not need to join again');
+  ui.handle({...availability,status:'available',revision:3});
+  button.handlers.click();
+  assert.equal(sent[0].type,'party.formation.request');
+  assert.equal(sent[0].revision,3);
+  assert.equal(button.disabled,true);
+  ui.handle({...availability,status:'closed',revision:4});
+  const edit = {type:'party.formation.state',lobbyId:'next',status:'forming',revision:1,
+    betweenRounds:true,minTeams:1,formTeamsTogether:true,teams:[{id:'one',name:'One'}],
+    participants:[],hostPlayerId:'host'};
+  ui.handle(edit);
+  assert.equal(signup.hidden,true);
+  assert.deepEqual(sent[1],{type:'party.formation.join',lobbyId:'next',revision:1,
+    requestId:sent[1].requestId,spectator:false,phoneMic:false});
+  ui.reset();
+  assert.equal(signup.hidden,true);
 });
