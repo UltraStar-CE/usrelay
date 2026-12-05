@@ -50,6 +50,22 @@ test('ordinary reactions preserve aggregate bursts alongside their per-target de
     counts:[1,1],burst:{},bursts:[],closed:true});
 });
 
+test('ordinary reaction taps allow a short burst and refill at a bounded per-player rate', () => {
+  let now = 0;
+  const audience = new PartyAudience(() => now);
+  audience.open({id:'react',kind:'reaction',targets:['Alex'],durationMs:1000},['one','two']);
+  const tap = (player, sequence) => audience.act(player,{id:'react',target:0,reaction:'heart',sequence});
+  for (let sequence = 1; sequence <= 5; sequence++) assert.equal(tap('one',sequence),true);
+  assert.equal(tap('one',6),false);
+  assert.equal(tap('two',1),true);
+  now = 124;
+  assert.equal(tap('one',7),false);
+  now = 125;
+  assert.equal(tap('one',7),false,'a rate-limited sequence cannot be replayed');
+  assert.equal(tap('one',8),true);
+  assert.deepEqual(audience.result().bursts,[{target:0,reaction:'heart',count:7}]);
+});
+
 test('cheers batch by target and reaction while a player supports only their last target', () => {
   let now = 0;
   const audience = new PartyAudience(() => now);
@@ -93,6 +109,19 @@ test('phone cheer buttons expose team and reaction and send repeated taps', () =
     panel.children[4].onclick();
     panel.children[4].onclick();
     assert.deepEqual(sent[1],{type:'party.audience.action',id:'live',target:1,reaction:'heart',sequence:sent[0].sequence + 1});
+    const heart = panel.children[4];
+    ui.suspend();
+    assert.equal(panel.hidden,false);
+    assert.equal(heart.disabled,true);
+    heart.onclick();
+    assert.equal(sent.length,2);
+    ui.handle({type:'party.audience.state',id:'previous',remainingMs:0});
+    assert.equal(panel.children[4],heart);
+    ui.handle({type:'party.audience.state', id:'live',kind:'cheer',targets:['Blue','Gold'],eligible:true,remainingMs:86000000});
+    assert.equal(heart.disabled,false);
+    assert.equal(panel.children[4],heart);
+    heart.onclick();
+    assert.equal(sent[2].sequence,sent[1].sequence + 1);
     ui.handle({type:'party.audience.state',id:'live',remainingMs:0});
     assert.equal(panel.hidden,true);
     assert.deepEqual(panel.children,[]);

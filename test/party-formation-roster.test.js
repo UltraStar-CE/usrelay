@@ -2,6 +2,50 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {PartyFormation} from '../party-formation.mjs';
 
+test('opted-in formation assigns default teams, supports one singer, and lets singers form their own teams', () => {
+  const singer = (playerId) => ({playerId, name:playerId, companionView:'full', conn:{}});
+  const alice = singer('a');
+  const bob = singer('b');
+  const players = new Map([['a',alice],['b',bob]]);
+  const lobby = {lobbyId:'open',maxTeams:3,maxPlayersPerTeam:2,maxParticipants:4,formTeamsTogether:true,minTeams:1};
+  const act = (formation, who, what, fields={}) => formation.apply(who,{type:'party.formation.'+what,
+    lobbyId:formation.id,revision:formation.revision,requestId:'next',...fields},players);
+  const solo = PartyFormation.open({...lobby,maxTeams:1,maxParticipants:1});
+  assert.deepEqual(act(solo,alice,'join'),{});
+  assert.deepEqual(act(solo,alice,'ready').draft.teams,[{id:'team-1',name:'Team 1',
+    players:[{playerId:'a',name:'a',phoneMic:false}]}]);
+  assert.equal(PartyFormation.open({...lobby,minTeams:undefined,maxTeams:1,maxParticipants:1}),null);
+
+  const formation = PartyFormation.open(lobby);
+  assert.deepEqual(formation.teams.map(team=>team.name),['Team 1','Team 2']);
+  assert.deepEqual(act(formation,alice,'join'),{});
+  assert.deepEqual(act(formation,bob,'join'),{});
+  assert.notEqual(formation.members.get('a').teamId,formation.members.get('b').teamId);
+  assert.equal(act(formation,bob,'name',{teamId:'team-1',name:'Reserved',join:true}).reason,'organizer_required');
+  assert.deepEqual(act(formation,bob,'name',{name:'Blue',join:true}),{});
+  const blue = formation.teams.find(team=>team.name==='Blue');
+  assert.deepEqual(act(formation,bob,'team',{teamId:blue.id,phoneMic:true}),{});
+  assert.deepEqual(act(formation,alice,'ready').draft.teams.map(team =>
+    [team.name,...team.players.map(player=>player.phoneMic)]),[['Team 1',false],['Blue',true]]);
+});
+
+test('mic repair retains the committed roster and accepts only microphone changes', () => {
+  const alice = {playerId:'a',name:'Alice',conn:{},companionView:'full'};
+  const late = {playerId:'b',name:'Late',conn:{},companionView:'full'};
+  const players = new Map([['a',alice],['b',late]]);
+  const formation = PartyFormation.open({lobbyId:'mics',maxTeams:2,maxPlayersPerTeam:2,maxParticipants:4,minTeams:1,
+    betweenRounds:{organizer:'a',micOnly:true,teams:[
+      {id:'blue',name:'Blue',localCount:0,players:[{playerId:'a',phoneMic:false}]}
+    ]}},players);
+  const act = (who,what,fields={}) => formation.apply(who,{type:'party.formation.'+what,
+    lobbyId:'mics',revision:formation.revision,requestId:'next',...fields},players);
+  assert.equal(formation.snapshot(players).micOnly,true);
+  assert.equal(act(late,'join').reason,'mic_only');
+  assert.equal(act(alice,'team',{teamId:''}).reason,'mic_only');
+  assert.deepEqual(act(alice,'team',{teamId:'blue',phoneMic:true}),{});
+  assert.equal(act(alice,'ready').draft.teams[0].players[0].phoneMic,true);
+});
+
 test('between-round roster seeds stable teams, protects local seats, and retires empty teams on Ready', () => {
   const alice={playerId:'a',name:'Alice',companionView:'full',conn:{}};
   const bob={playerId:'b',name:'Bob',conn:{}};

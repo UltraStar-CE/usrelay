@@ -1,6 +1,8 @@
 const kinds = new Set(['vote', 'tap', 'reaction', 'challenge', 'cheer']);
 const reactions = new Set(['heart', 'thumb', 'clap']);
 const cheerSupportMs = 4000;
+const reactionCapacity = 5;
+const reactionRefillMs = 125;
 export const hasReactionControls = kind => kind === 'reaction' || kind === 'cheer';
 
 // The game chooses the targets and owns the round. The relay owns the phone
@@ -21,6 +23,7 @@ export class PartyAudience {
     Object.assign(this, {id, kind, targets, end:this.now() + durationMs, spectators:new Set(spectators),
       counts:targets.map(() => 0), last:new Map(), requests:new Map(), burst:{}});
     this.supporters = kind === 'cheer' ? new Map() : null;
+    this.reactionLimits = kind === 'reaction' ? new Map() : null;
     this.targetBursts = hasReactionControls(kind) ? targets.map(() => new Map()) : null;
     return true;
   }
@@ -30,6 +33,7 @@ export class PartyAudience {
   view(playerId) {
     return {type:'party.audience.state', id:this.id, kind:this.kind, targets:this.targets,
       remainingMs:this.remaining(), eligible:this.spectators.has(playerId),
+      ...(this.suspended && {suspended:true}),
       voted:['vote', 'challenge'].includes(this.kind) && this.last.has(playerId)};
   }
 
@@ -50,7 +54,7 @@ export class PartyAudience {
   }
 
   act(playerId, {id, target, sequence, reaction}) {
-    if (id !== this.id || !this.remaining() || !this.spectators.has(playerId) ||
+    if (id !== this.id || this.suspended || !this.remaining() || !this.spectators.has(playerId) ||
         !Number.isSafeInteger(sequence) || sequence <= (this.requests.get(playerId) || 0) ||
         !Number.isInteger(target) || target < 0 || target >= this.targets.length ||
         (this.targetBursts && !reactions.has(reaction))) return false;
@@ -58,7 +62,14 @@ export class PartyAudience {
     const last = this.last.get(playerId);
     const single = ['vote', 'challenge'].includes(this.kind);
     const now = this.now();
-    if (last !== undefined && (single || now - last < (['tap', 'cheer'].includes(this.kind) ? 160 : 550))) return false;
+    if (this.reactionLimits) {
+      const previous = this.reactionLimits.get(playerId);
+      const tokens = previous
+        ? Math.min(reactionCapacity, previous.tokens + (now - previous.at) / reactionRefillMs)
+        : reactionCapacity;
+      if (tokens < 1) return false;
+      this.reactionLimits.set(playerId, {tokens:tokens - 1, at:now});
+    } else if (last !== undefined && (single || now - last < 160)) return false;
     this.last.set(playerId, now);
     if (this.targetBursts) {
       const burst = this.targetBursts[target];

@@ -1,7 +1,7 @@
 import {songLanguages, songInitial} from '/song-metadata.js';
 import {createApiRequests} from '/api-requests.js';
 import {loadSongs} from '/song-query.js';
-import {renderCompanionViews} from '/companion-views.js';
+import {followCompanionView, renderCompanionViews} from '/companion-views.js';
 import {createPartySeats} from '/party-seats.js';
 import {createPartyAudience} from '/party-audience.js';
 import {createPartyQuiz} from '/party-quiz.js';
@@ -31,6 +31,7 @@ const ui = {
   joinError: $('joinError'),
   roomLabel: $('roomLabel'),
   statusLabel: $('statusLabel'),
+  recoveryNotice: $('hostRecoveryNotice'),
   toolsPanel: document.querySelector('.tools-panel'),
   filterDetails: $('filterDetails'),
   searchInput: $('searchInput'),
@@ -49,6 +50,7 @@ const ui = {
   resultCountLabel: $('resultCountLabel'),
   catalogMetaLabel: $('catalogMetaLabel'),
   bulkPlaylistSelect: $('bulkPlaylistSelect'),
+  bulkActions: document.querySelector('.bulk-actions'),
   addResultsButton: $('addResultsButton'),
   songGrid: $('songGrid'),
   changeRoomButton: $('changeRoomButton'),
@@ -62,6 +64,7 @@ const ui = {
   modalPreviewButton: $('modalPreviewButton'),
   modalFavoriteButton: $('modalFavoriteButton'),
   modalPlaylistSelect: $('modalPlaylistSelect'),
+  modalPlaylistPicker: document.querySelector('.playlist-picker'),
   modalAddButton: $('modalAddButton'),
   previewBar: $('previewBar'),
   previewLabel: $('previewLabel'),
@@ -77,6 +80,7 @@ const state = {
   displayCode: null,
   playerId: null,
   playerToken: null,
+  role: null,
   name: '',
   libraryHash: '',
   songSelect: {
@@ -214,7 +218,14 @@ function shortRequestId(prefix = 'catalog') {
 function updateStatus(text = '') {
   if (!ui.statusLabel) return;
   const connected = state.ws?.readyState === WebSocket.OPEN && state.playerId;
-  ui.statusLabel.textContent = text || (connected ? 'Connected' : 'Disconnected');
+  const recovering = state.recoveryDeadline ? 'Connection lost. Reconnecting…'
+    : state.hostRecovering ? 'Game disconnected. Reconnecting…' : '';
+  ui.statusLabel.textContent = text || recovering || (connected ? 'Connected' : 'Disconnected');
+  if (ui.recoveryNotice) {
+    ui.recoveryNotice.hidden = !recovering;
+    ui.recoveryNotice.textContent = recovering;
+  }
+  if (!connected && recovering) ui.joinError.textContent = recovering;
 }
 
 function clearSession() {
@@ -1038,6 +1049,7 @@ function renderSongCard(song) {
     ? 'Choose a playlist first'
     : 'Add to selected playlist';
   add.setAttribute('aria-label', add.title);
+  add.hidden = state.role !== 'controller';
   add.disabled = selectedPlaylistIndex(ui.bulkPlaylistSelect) === null;
   add.addEventListener('click', () => {
     const selected = selectedPlaylistIndex(ui.bulkPlaylistSelect);
@@ -1063,6 +1075,7 @@ function renderSongs() {
     : (state.progress?.message || 'Waiting for the song catalog.');
   const gridSignature = JSON.stringify({
     libraryHash: state.libraryHash,
+    role: state.role,
     resultLimit: state.resultLimit,
     total: results.length,
     shown: shown.map((song) => [
@@ -1127,6 +1140,7 @@ function renderSongs() {
       ? 'Add all matching songs to the selected playlist'
       : 'Choose a playlist first';
   }
+  if (ui.bulkActions) ui.bulkActions.hidden = state.role !== 'controller';
 }
 
 function renderPaginationControl(total, shownCount) {
@@ -1240,6 +1254,7 @@ function promptForPlaylistSelect(select = ui.bulkPlaylistSelect) {
 }
 
 function sendControl(command, args = {}, sourceButton = null) {
+  if (command.startsWith('playlist.') && state.role !== 'controller') return false;
   const commandId = `catalog_${state.commandId++}`;
   const ok = send({
     type: 'control.command',
@@ -1332,6 +1347,7 @@ function renderModal() {
   ui.modalPreviewButton.disabled = song.previewAvailable === false;
   ui.modalFavoriteButton.textContent = `${isFavorite(song) ? '\u2665' : '\u2661'} Favorite`;
   ui.modalAddButton.disabled = selectedPlaylistIndex(ui.modalPlaylistSelect) === null;
+  if (ui.modalPlaylistPicker) ui.modalPlaylistPicker.hidden = state.role !== 'controller';
   updatePreviewSlider();
 }
 
@@ -1665,21 +1681,40 @@ async function handleMessage(message) {
     renderCompanionViews(state.displayCode, message.companionViews, 'catalog');
     return;
   }
+  if (message.type === 'join.use_default') {
+    if (state.displayCode === message.displayCode) saveSession();
+    followCompanionView(message, 'catalog');
+    return;
+  }
+  if (message.type === 'client.heartbeat.ack') {
+    state.lastHeartbeatMs = performance.now();
+    return;
+  }
+  if (message.type === 'player.assigned' && message.playerId === state.playerId) {
+    state.role = message.role;
+    render();
+    return;
+  }
   if (message.type === 'client.joined') {
+    const sameRoom = state.roomId === message.roomId;
+    clearRecovery();
     state.hostRecovering = false;
     state.catalogRefreshAfterQuiz = false;
     partySeats.reset();
-    partyAudience.reset();
-    partyQuiz.reset();
-    partyFormation.reset();
+    if (!sameRoom) partyAudience.reset();
+    if (!message.quizActive) partyQuiz.reset();
+    if (!message.formationOpen) partyFormation.reset();
     renderCompanionViews(message.displayCode, message.companionViews, 'catalog');
     Object.assign(state, {
       roomId: message.roomId,
       displayCode: message.displayCode,
       playerId: message.playerId,
       playerToken: message.playerToken,
+      role: message.role,
       name: message.name || state.name
     });
+    state.join = {code:state.displayCode, name:state.name,
+      resume:{playerId:state.playerId, playerToken:state.playerToken}};
     ui.joinScreen.classList.add('hidden');
     ui.appScreen.classList.remove('hidden');
     saveSession();
@@ -1687,21 +1722,14 @@ async function handleMessage(message) {
     send({ type: 'client.ready' });
     updateStatus('Connected');
     render();
-    const hydrated = await hydrateCachedCatalog();
+    const hydrated = sameRoom || await hydrateCachedCatalog();
     requestCatalog({ forceFull: !hydrated, reason: 'join' });
     return;
   }
 
   if (message.type === 'host.disconnected') {
-    state.hostRecovering = true;
     partySeats.reset();
-    partyAudience.reset();
-    partyFormation.reset();
-    state.requestId = '';
-    state.catalogInFlight = false;
-    apiRequests.disconnect();
-    stopPreview();
-    updateStatus('Game disconnected. Reconnecting…');
+    waitForGame();
     return;
   }
 
@@ -1741,6 +1769,10 @@ async function handleMessage(message) {
 
   if (message.type === 'error') {
     const text = message.reason || message.code || 'Error';
+    if (message.code === 'host.reconnecting' || message.reason === 'heartbeat_timeout') {
+      reconnect();
+      return;
+    }
     if (
       ['join.bad_code', 'room.closed', 'join.view_disabled', 'client.session_expired'].includes(message.code) ||
       ['host_disconnected', 'expired', 'heartbeat_timeout'].includes(message.reason)
@@ -1758,9 +1790,12 @@ async function handleMessage(message) {
 }
 
 function startHeartbeat() {
-  if (state.heartbeatTimer) window.clearInterval(state.heartbeatTimer);
+  stopHeartbeat();
+  state.lastHeartbeatMs = performance.now();
   state.heartbeatTimer = window.setInterval(() => {
-    send({ type: 'client.heartbeat' });
+    const now = performance.now();
+    if (now - state.lastHeartbeatMs > 15000) reconnect();
+    else send({type:'client.heartbeat', clientSendUs:Math.round(now * 1000)});
   }, 2000);
 }
 
@@ -1769,7 +1804,54 @@ function stopHeartbeat() {
   state.heartbeatTimer = null;
 }
 
+function waitForGame() {
+  state.hostRecovering = true;
+  partyAudience.suspend();
+  state.requestId = '';
+  state.catalogInFlight = false;
+  apiRequests.disconnect();
+  for (const {button, text} of state.pendingCommands.values()) {
+    button.disabled = false;
+    button.textContent = text;
+  }
+  state.pendingCommands.clear();
+  stopPreview();
+  updateStatus();
+}
+
+function clearRecovery() {
+  window.clearTimeout(state.retryTimer);
+  window.clearTimeout(state.joinTimer);
+  state.retryTimer = state.joinTimer = null;
+  state.recoveryDeadline = 0;
+  state.retryAttempts = 0;
+}
+
+function reconnect() {
+  if (!state.join || state.retryTimer) return;
+  state.recoveryDeadline ||= performance.now() + 60000;
+  if (performance.now() >= state.recoveryDeadline) {
+    leaveClosedRoom('Could not reconnect. Rejoin to try again.');
+    return;
+  }
+  waitForGame();
+  stopHeartbeat();
+  window.clearTimeout(state.joinTimer);
+  const ws = state.ws;
+  state.ws = null;
+  ws?.close();
+  const delay = Math.min(4000, 300 * 2 ** (state.retryAttempts || 0));
+  state.retryAttempts = Math.min(4, (state.retryAttempts || 0) + 1);
+  state.retryTimer = window.setTimeout(() => {
+    state.retryTimer = null;
+    const {code, name, resume, useDefaultView} = state.join;
+    connectAndJoin(code, name, resume, useDefaultView);
+  }, delay);
+}
+
 function leaveClosedRoom(reason = 'Game disconnected') {
+  clearRecovery();
+  state.join = null;
   state.hostRecovering = false;
   partySeats.reset();
   partyAudience.reset();
@@ -1815,7 +1897,6 @@ function loadSession() {
   try {
     const parsed = JSON.parse(localStorage.getItem(sessionKey) || 'null');
     if (!parsed?.displayCode || !parsed?.playerId || !parsed?.playerToken) return null;
-    if (parsed.savedAt && Date.now() - Number(parsed.savedAt || 0) > 2 * 60 * 1000) return null;
     return parsed;
   } catch {
     localStorage.removeItem(sessionKey);
@@ -1823,13 +1904,14 @@ function loadSession() {
   }
 }
 
-function connectAndJoin(displayCode, name, resume = null) {
+function connectAndJoin(displayCode, name, resume = null, useDefaultView = false) {
   const code = sanitizeCode(displayCode);
   if (code.length !== 4) {
     ui.joinError.textContent = 'Enter a 4 character room code.';
     return;
   }
   state.name = displayText(name, 24) || 'Singer';
+  state.join = {code, name:state.name, resume, useDefaultView};
   localStorage.setItem(nameKey, state.name);
   ui.joinError.textContent = '';
   updateStatus('Connecting');
@@ -1839,15 +1921,19 @@ function connectAndJoin(displayCode, name, resume = null) {
   if (state.ws) state.ws.close();
   const ws = new WebSocket(wsUrl('/ws/client'));
   state.ws = ws;
+  if (state.recoveryDeadline) state.joinTimer = window.setTimeout(reconnect, 6000);
   ws.addEventListener('open', () => {
+    if (state.ws !== ws) return;
     ws.send(JSON.stringify({
       type: 'client.join',
       protocol,
       displayCode: code,
       companionView: 'catalog',
+      followHostView: true,
+      useDefaultView,
       name: state.name,
-      difficultyMode: 'free',
-      difficulty: 1,
+      difficultyMode: resume ? undefined : 'free',
+      difficulty: resume ? undefined : 1,
       playerId: resume?.playerId,
       playerToken: resume?.playerToken,
       songLibraryHash: cachedSongLibraryHash(),
@@ -1867,19 +1953,22 @@ function connectAndJoin(displayCode, name, resume = null) {
   ws.addEventListener('close', () => {
     if (state.ws !== ws) return;
     partySeats.reset();
-    partyAudience.reset();
-    partyFormation.reset();
-    apiRequests.disconnect();
-    state.catalogInFlight = false;
-    state.requestId = '';
     state.ws = null;
     stopHeartbeat();
+    if (state.playerId || state.recoveryDeadline) {
+      reconnect();
+      return;
+    }
     updateStatus('Disconnected');
   });
-  ws.addEventListener('error', () => updateStatus('Connection failed'));
+  ws.addEventListener('error', () => {
+    if (state.ws === ws) updateStatus(state.recoveryDeadline ? '' : 'Connection failed');
+  });
 }
 
 function leaveRoom() {
+  clearRecovery();
+  state.join = null;
   state.hostRecovering = false;
   partySeats.reset();
   partyAudience.reset();
@@ -1893,6 +1982,7 @@ function leaveRoom() {
   state.displayCode = null;
   state.playerId = null;
   state.playerToken = null;
+  clearSession();
   ui.appScreen.classList.add('hidden');
   ui.joinScreen.classList.remove('hidden');
   updateStatus('Disconnected');
@@ -1918,7 +2008,10 @@ for (const button of ui.themeToggleButtons || []) {
 
 ui.joinForm.addEventListener('submit', (event) => {
   event.preventDefault();
-  connectAndJoin(ui.codeInput.value, ui.nameInput.value);
+  const code = sanitizeCode(ui.codeInput.value);
+  const resume = loadSession();
+  clearRecovery();
+  connectAndJoin(code, ui.nameInput.value, resume?.displayCode === code ? resume : null, true);
 });
 
 ui.codeInput.addEventListener('input', () => {
@@ -1938,7 +2031,7 @@ ui.filterForm.addEventListener('submit', (event) => {
 ui.playlistInput.addEventListener('change', () => {
   applyInputState();
   const index = Number(state.playlistIndex);
-  if (Number.isInteger(index) && index >= 0) {
+  if (state.role === 'controller' && Number.isInteger(index) && index >= 0) {
     sendControl('playlist.load', { playlistIndex: index });
     window.setTimeout(() => requestCatalog({ reason: 'playlist-load-refresh' }), 700);
   }
@@ -2028,4 +2121,6 @@ render();
 
 if (savedSession && (!pathCode || pathCode === savedSession.displayCode)) {
   connectAndJoin(savedSession.displayCode, savedSession.name || savedName || 'Singer', savedSession);
+} else if (pathCode && savedName) {
+  connectAndJoin(pathCode, savedName);
 }

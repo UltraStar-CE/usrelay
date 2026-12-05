@@ -197,8 +197,10 @@ test('desktop seat requests use the joined identity and receive private results'
   host.send({type:'party.seat.ack', targetPlayerId:controller.playerId, requestId:'claim-a', seatId:'1/1', accepted:true});
   host.send({type:'party.seat.ack', targetPlayerId:singer.playerId, requestId:'claim-a', seatId:'1/1', accepted:true});
   assert.equal((await first.read('party.seat.ack', msg => msg.requestId === 'claim-a')).accepted, true);
-  host.send({type:'party.seats', revision:4, seats:[{...seats[0], playerId:singer.playerId}, seats[1]]});
-  assert.equal((await second.read('party.seats', msg => msg.revision === 4)).seats[0].playerId, singer.playerId);
+  host.send({type:'party.seats', revision:4, seats:[{...seats[0], playerId:singer.playerId, phoneMic:true}, seats[1]]});
+  const updatedSeat = (await second.read('party.seats', msg => msg.revision === 4)).seats[0];
+  assert.equal(updatedSeat.playerId, singer.playerId);
+  assert.equal(updatedSeat.phoneMic, true);
   assert.equal(second.messages.some(msg => msg.type === 'party.seat.ack'), false);
 
   second.send({type:'party.seat.claim', requestId:'claim-b', seatId:'2/1', revision:4, slot:3, phoneMic:true});
@@ -530,6 +532,67 @@ test('room shutdown closes the active audience window before disconnecting clien
     msg.id === 'open-window' && msg.remainingMs === 0));
 });
 
+test('phone-led formation sends a one-team draft and late singers join the next editable roster',
+  {timeout:8000}, async t => {
+    const {createRoom,phone} = await startRelay(t);
+    const {host,room} = await createRoom();
+    const alice = await phone(room,'Alice');
+    const lobby = {maxTeams:2,maxPlayersPerTeam:2,maxParticipants:4,minTeams:1,formTeamsTogether:true};
+    host.send({type:'party.formation.open',lobbyId:'initial',requestId:'open',...lobby});
+    const state = (peer,id,after=0) => peer.read('party.formation.state',
+      message => message.lobbyId === id && message.revision > after);
+    const act = (peer, snapshot, action) => peer.send({type:`party.formation.${action}`,
+      lobbyId:snapshot.lobbyId, revision:snapshot.revision, requestId:`${snapshot.lobbyId}-${action}`});
+    let initial = await state(alice.client,'initial');
+    assert.deepEqual(initial.teams.map(team => team.name),['Team 1','Team 2']);
+    act(alice.client,initial,'join');
+    initial = await state(alice.client,'initial',initial.revision);
+    assert.equal(initial.participants[0].phoneMic,false);
+    assert.equal(initial.participants[0].teamId,initial.teams[0].id);
+    act(alice.client,initial,'ready');
+    const draft = await host.read('party.formation.ready', message => message.lobbyId === 'initial');
+    assert.equal(draft.teams.length,1);
+    host.send({type:'party.formation.result',lobbyId:'initial',requestId:draft.requestId,accepted:true});
+    assert.equal((await alice.client.read('party.formation.ack', message =>
+      message.requestId === draft.requestId)).accepted,true);
+    host.send({type:'party.formation.close',lobbyId:'initial',requestId:'close'});
+    await host.read('party.formation.ack', message => message.requestId === 'close');
+    host.send({type:'party.formation.availability',status:'waiting',playerIds:[alice.identity.playerId]});
+    const availability = (peer,status) => peer.read('party.formation.availability',message => message.status === status);
+    assert.equal((await availability(alice.client,'waiting')).eligible,false);
+    const bob = await phone(room,'Bob',0,'catalog');
+    const waiting = await availability(bob.client,'waiting');
+    assert.equal(waiting.eligible,true,'reconnected or late clients receive current availability');
+    const request = (peer,requestId,revision,fields = {}) => peer.send({type:'party.formation.request',
+      requestId,revision,...fields});
+    const result = (peer,requestId) => peer.read('party.formation.request.result',
+      message => message.requestId === requestId);
+    request(bob.client,'waiting',waiting.revision);
+    assert.equal((await result(bob.client,'waiting')).reason,'signup_closed');
+    host.send({type:'party.formation.availability',status:'available',playerIds:[alice.identity.playerId]});
+    const available = await availability(bob.client,'available');
+    request(alice.client,'already-singing',available.revision);
+    assert.equal((await result(alice.client,'already-singing')).reason,'signup_closed');
+    request(bob.client,'join-next',available.revision,{playerId:alice.identity.playerId});
+    const forwarded = await host.read('party.formation.request');
+    assert.equal(forwarded.playerId,bob.identity.playerId);
+    assert.equal(forwarded.requestId,'join-next');
+    host.send({type:'party.formation.request.result',requestId:'join-next',playerId:alice.identity.playerId,accepted:false});
+    host.send({type:'party.formation.open',lobbyId:'next',requestId:'open-next',...lobby,
+      betweenRounds:{organizer:alice.identity.playerId,teams:draft.teams.map(team => ({...team,localCount:0}))}});
+    host.send({type:'party.formation.request.result',requestId:'join-next',playerId:bob.identity.playerId,accepted:true});
+    const next = await state(bob.client,'next');
+    assert.equal(next.betweenRounds,true);
+    assert.equal((await result(bob.client,'join-next')).accepted,true);
+    act(bob.client,next,'join');
+    const updated = await state(alice.client,'next',next.revision);
+    assert.equal(updated.participants.find(player => player.playerId === bob.identity.playerId).teamId,draft.teams[0].id);
+    act(alice.client,updated,'ready');
+    const nextDraft = await host.read('party.formation.ready', message => message.lobbyId === 'next');
+    assert.deepEqual(nextDraft.teams.map(team => [team.id,team.players.map(player => player.name)]),
+      [[draft.teams[0].id,['Alice','Bob']]]);
+  });
+
 test('declared audience targets, reaction bursts and phrase boundaries stay scoped to their windows', {timeout:10000}, async t => {
   const {createRoom, phone} = await startRelay(t);
   const {host, room} = await createRoom();
@@ -541,8 +604,8 @@ test('declared audience targets, reaction bursts and phrase boundaries stay scop
   client.send({...act,id:'song-1',sequence:1,reaction:'clap'});
   client.send({...act,id:'song-1',sequence:2,reaction:'thumb'});
   const received = await host.read('party.audience.result', m => m.id === 'song-1');
-  assert.deepEqual(received.counts,[1]);
-  assert.deepEqual(received.burst,{clap:1});
+  assert.deepEqual(received.counts,[2]);
+  assert.deepEqual(received.burst,{clap:1,thumb:1});
   host.send({type:'party.audience.state',phase:'close',id:'song-1'});
   await client.read('party.audience.state', m => m.id === 'song-1' && !m.remainingMs);
 

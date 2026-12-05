@@ -43,3 +43,36 @@ test('catalog defers loading during a private quiz and can load after the reveal
  assert.equal(requested,1);
  assert.equal(h.state.catalogRefreshAfterQuiz,false);
 });
+
+test('catalog retries an authenticated room without discarding its current browsing state', async () => {
+  const filters = {searchText:'ABBA', resultLimit:120, modalSong:{songId:4}};
+  const state = {...filters, roomId:'room', pendingCommands:new Map(),
+    ws:{close:() => calls.push('close')}};
+  const calls = [], timers = new Map();
+  const noop = () => {};
+  const context = vm.createContext({state, performance:{now:() => 100},
+    partyAudience:{suspend:() => calls.push('suspend'), reset:noop, handle:noop},
+    partySeats:{reset:noop,handle:noop}, partyQuiz:{reset:noop,handle:noop},
+    partyFormation:{reset:noop,handle:noop}, apiRequests:{disconnect:noop},
+    ui:{joinScreen:{classList:{add:noop}},appScreen:{classList:{remove:noop}}},
+    saveSession:noop, send:noop, render:noop, updateStatus:noop, renderCompanionViews:noop,
+    stopPreview:noop, requestCatalog:noop,
+    connectAndJoin:(...args) => calls.push(args),
+    window:{setInterval:noop,clearInterval:noop,setTimeout:fn => {
+      timers.set(1,fn);
+      return 1;
+    },clearTimeout:id => timers.delete(id)}});
+  const start = source.indexOf('async function handleMessage(');
+  vm.runInContext(source.slice(start,source.indexOf('function leaveClosedRoom(',start)),context);
+  await context.handleMessage({type:'client.joined',roomId:'room',displayCode:'ABCD',
+    role:'controller',playerId:'original',playerToken:'secret',name:'Singer'});
+  context.reconnect();
+  context.reconnect();
+  assert.equal(timers.size,1);
+  assert.equal(state.hostRecovering,true);
+  assert.deepEqual(calls,['suspend','close']);
+  const retry = timers.get(1);
+  retry();
+  assert.deepEqual(JSON.parse(JSON.stringify(calls[2])),['ABCD','Singer',{playerId:'original',playerToken:'secret'},null]);
+  for (const [key,value] of Object.entries(filters)) assert.equal(state[key],value);
+});

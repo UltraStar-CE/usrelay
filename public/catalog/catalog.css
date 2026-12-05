@@ -439,6 +439,10 @@ p {
   gap: 8px;
 }
 
+:is(.bulk-actions, .playlist-picker, .add-song-button)[hidden] {
+  display: none;
+}
+
 .playlist-attention {
   animation: playlist-attention 900ms ease-in-out 3;
   border-color: var(--amber) !important;
