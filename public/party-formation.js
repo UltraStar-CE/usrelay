@@ -22,10 +22,12 @@ const errors = {
   host_timeout:'The game did not respond. Try again.'
 };
 
+const retiredTeamHighscores = 'team_highscores';
 const preferenceKey = 'usce.party.organizerPreferences.v1';
 
 function preferencesFor(fields, saved) {
-  return Object.fromEntries(fields.filter(field => field.values.some(choice => choice.value === saved?.[field.key]))
+  return Object.fromEntries(fields.filter(field => field.key !== retiredTeamHighscores &&
+    field.values.some(choice => choice.value === saved?.[field.key]))
     .map(field => [field.key, saved[field.key]]));
 }
 
@@ -182,7 +184,7 @@ export function createPartyFormation({panel, identity, send, canUseMic, canJoin 
       ['Quiz & audience', []], ['Highscores', []], ['Other options', []],
     ]);
     const active = view.roundSchema.options.filter(({key, activity}) => {
-      if (activity && defaults[activity] !== 1) return false;
+      if (key === retiredTeamHighscores || (activity && defaults[activity] !== 1)) return false;
       if (key === 'medley_songs') return defaults.pass_medley !== 0;
       if (key === 'micro_seconds') return ![0, 1].includes(defaults.pass_medley);
       if (key === 'speed_highscores') return defaults.speed_changes !== 0;
