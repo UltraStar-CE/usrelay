@@ -29,6 +29,116 @@ function preferencesFor(fields, saved) {
     .map(field => [field.key, saved[field.key]]));
 }
 
+const singingOptions = new Set([
+  'team_voices', 'cues', 'hold_the_line', 'perfect_lines', 'handicap', 'shared_lines',
+  'choir', 'short_song', 'pass_mic', 'speed_changes',
+]);
+const songEffects = new Set(['hide_lyrics', 'hide_notes', 'mute_music', 'mute_vocals']);
+const activityOptions = new Set([
+  'guess_song', 'audience_choice', 'rapid_tap', 'spectator_challenge', 'audience_reactions',
+]);
+const numericOptions = new Set([
+  'min_target', 'max_target', 'team_voices', 'medley_songs', 'micro_seconds',
+  ...songEffects,
+]);
+const switchOptions = new Set([
+  'hold_the_line', 'perfect_lines', 'handicap', 'shared_lines', 'short_song', 'pass_mic',
+  'speed_changes', 'speed_highscores', ...activityOptions,
+]);
+
+function roundSettingGroup({key, activity}) {
+  if (key === 'min_target' || key === 'max_target') return 'Score target';
+  if (singingOptions.has(key)) return 'Singing';
+  if (songEffects.has(key)) return 'Song effects';
+  if (['pass_medley', 'medley_songs', 'micro_seconds'].includes(key)) return 'Medleys';
+  if (activity || activityOptions.has(key)) return 'Quiz & audience';
+  if (key.endsWith('highscores')) return 'Highscores';
+  return 'Other options';
+}
+
+function roundSettingControl(document, field, value, enabled, update) {
+  const values = field.values;
+  const name = document.createElement('span');
+  name.textContent = field.label;
+  const binary = values.length === 2 && values.some(choice => choice.value === 0) &&
+    values.some(choice => choice.value === 1);
+
+  if (switchOptions.has(field.key) && binary) {
+    const label = document.createElement('label');
+    label.className = 'formation-switch';
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    input.checked = value === 1;
+    input.disabled = !enabled;
+    input.addEventListener('change', () => update(Number(input.checked)));
+    label.append(input, name);
+    return label;
+  }
+
+  if ((numericOptions.has(field.key) || field.key.endsWith('_songs')) && values.length > 1) {
+    const label = document.createElement('label');
+    label.className = 'formation-slider';
+    const caption = document.createElement('span');
+    const readout = document.createElement('span');
+    const input = document.createElement('input');
+    input.type = 'range';
+    input.min = 0;
+    input.max = values.length - 1;
+    input.step = 1;
+    input.value = Math.max(0, values.findIndex(choice => choice.value === value));
+    input.disabled = !enabled;
+    input.setAttribute('aria-label', field.label);
+    function showValue() {
+      const current = values[Number(input.value)];
+      readout.textContent = current.label;
+      input.setAttribute('aria-valuetext', current.label);
+    }
+    input.addEventListener('input', showValue);
+    input.addEventListener('change', () => update(values[Number(input.value)].value));
+    showValue();
+    caption.append(name, readout);
+    label.append(caption, input);
+    return label;
+  }
+
+  if (values.length > 1 && values.length <= 4) {
+    const choices = document.createElement('fieldset');
+    choices.className = 'formation-choices';
+    const legend = document.createElement('legend');
+    legend.textContent = field.label;
+    choices.append(legend);
+    for (const choice of values) {
+      const label = document.createElement('label');
+      const radio = document.createElement('input');
+      const caption = document.createElement('span');
+      radio.type = 'radio';
+      radio.name = 'formation-option-' + field.key;
+      radio.checked = value === choice.value;
+      radio.disabled = !enabled;
+      radio.addEventListener('change', () => { if (radio.checked) update(choice.value); });
+      caption.textContent = choice.label;
+      label.append(radio, caption);
+      choices.append(label);
+    }
+    return choices;
+  }
+
+  const label = document.createElement('label');
+  label.className = 'formation-option-select';
+  const select = document.createElement('select');
+  for (const choice of values) {
+    const item = document.createElement('option');
+    item.textContent = choice.label;
+    item.value = choice.value;
+    select.append(item);
+  }
+  select.value = value;
+  select.disabled = !enabled || values.length === 1;
+  select.addEventListener('change', () => update(Number(select.value)));
+  label.append(name, select);
+  return label;
+}
+
 export function createPartyFormation({panel, identity, send, canUseMic, canJoin = true}) {
   const title = panel.querySelector('h2');
   const role = panel.querySelector('[data-formation-role]');
@@ -59,6 +169,53 @@ export function createPartyFormation({panel, identity, send, canUseMic, canJoin 
   ready.before(settings);
   let view, pending, timer;
 
+  const openSettings = new Set();
+
+  function paintRoundSettings(enabled) {
+    const defaults = view.roundDefaults;
+    const groups = new Map([
+      ['Score target', []], ['Singing', []], ['Song effects', []], ['Medleys', []],
+      ['Quiz & audience', []], ['Highscores', []], ['Other options', []],
+    ]);
+    const active = view.roundSchema.options.filter(({key, activity}) => {
+      if (activity && defaults[activity] !== 1) return false;
+      if (key === 'medley_songs') return defaults.pass_medley !== 0;
+      if (key === 'micro_seconds') return ![0, 1].includes(defaults.pass_medley);
+      if (key === 'speed_highscores') return defaults.speed_changes !== 0;
+      return true;
+    });
+    for (const field of active) groups.get(roundSettingGroup(field)).push(field);
+
+    const sections = [];
+    for (const [title, options] of groups) {
+      if (!options.length) continue;
+      const collapsible = title !== 'Score target' && title !== 'Singing';
+      const section = panel.ownerDocument.createElement(collapsible ? 'details' : 'section');
+      section.className = 'formation-option-section';
+      const heading = panel.ownerDocument.createElement(collapsible ? 'summary' : 'h3');
+      heading.textContent = title;
+      if (collapsible) {
+        section.open = openSettings.has(title);
+        section.addEventListener('toggle', () => {
+          if (section.open) openSettings.add(title);
+          else openSettings.delete(title);
+        });
+      }
+      const grid = panel.ownerDocument.createElement('div');
+      grid.className = 'formation-option-grid';
+      for (const field of options) {
+        const update = value => {
+          if (value !== defaults[field.key]) action('option', {key:field.key, value});
+        };
+        grid.append(roundSettingControl(panel.ownerDocument, field, defaults[field.key],
+          enabled && view.hostPlayerId === identity().playerId, update));
+      }
+      section.append(heading, grid);
+      sections.push(section);
+    }
+    fields.replaceChildren(...sections);
+  }
+
   function finish() {
     clearTimeout(timer);
     pending = undefined;
@@ -68,6 +225,7 @@ export function createPartyFormation({panel, identity, send, canUseMic, canJoin 
     view = undefined;
     name.value = '';
     settings.open = false;
+    openSettings.clear();
     mic.checked = false;
     status.textContent = '';
     paint();
@@ -121,17 +279,7 @@ export function createPartyFormation({panel, identity, send, canUseMic, canJoin 
       applyPreferences.disabled = !enabled || !hosting ||
         Object.keys(preferencesFor(view.roundSchema.options, readPreferences())).length === 0;
       heading.textContent = view.roundSchema.label;
-      fields.replaceChildren(...view.roundSchema.options.filter(field =>
-        !field.activity || view.roundDefaults[field.activity] === 1).map(field => {
-        const label = panel.ownerDocument.createElement('label');
-        const select = panel.ownerDocument.createElement('select');
-        select.append(...field.values.map(choice => option(choice.label, choice.value)));
-        select.value = view.roundDefaults[field.key];
-        select.disabled = !enabled;
-        select.addEventListener('change', () => action('option', {key:field.key,value:Number(select.value)}));
-        label.append(field.label, select);
-        return label;
-      }));
+      paintRoundSettings(enabled);
     }
     const assigned = view.participants.filter(person => person.teamId && !person.spectator);
     const unassigned = view.participants.filter(person => !person.teamId && !person.spectator);
