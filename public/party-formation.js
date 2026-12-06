@@ -49,7 +49,7 @@ const switchOptions = new Set([
 function roundSettingGroup({key, activity}) {
   if (key === 'min_target' || key === 'max_target') return 'Score target';
   if (singingOptions.has(key)) return 'Possible Rounds';
-  if (songEffects.has(key)) return 'Song effects';
+  if (songEffects.has(key)) return 'What can disappear?';
   if (['pass_medley', 'medley_songs', 'micro_seconds'].includes(key)) return 'Medleys';
   if (activity || activityOptions.has(key)) return 'Quiz & audience';
   if (key.endsWith('highscores')) return 'Highscores';
@@ -59,18 +59,22 @@ function roundSettingGroup({key, activity}) {
 function roundSettingControl(document, field, value, enabled, update) {
   const values = field.values;
   const name = document.createElement('span');
-  name.textContent = field.label;
+  name.textContent = field.key === 'team_voices' && field.label === 'Voices per team'
+    ? 'Singers per team' : field.label;
+  if (field.key === 'team_voices')
+    name.title = 'How many people sing at the same time for each team. Each singer gets a different song part.';
+  const on = field.key === 'choir' ? 2 : 1;
   const binary = values.length === 2 && values.some(choice => choice.value === 0) &&
-    values.some(choice => choice.value === 1);
+    values.some(choice => choice.value === on);
 
-  if (switchOptions.has(field.key) && binary) {
+  if ((field.key === 'choir' || switchOptions.has(field.key)) && binary) {
     const label = document.createElement('label');
     label.className = 'formation-switch';
     const input = document.createElement('input');
     input.type = 'checkbox';
-    input.checked = value === 1;
+    input.checked = value === on;
     input.disabled = !enabled;
-    input.addEventListener('change', () => update(Number(input.checked)));
+    input.addEventListener('change', () => update(input.checked ? on : 0));
     label.append(input, name);
     return label;
   }
@@ -87,7 +91,7 @@ function roundSettingControl(document, field, value, enabled, update) {
     input.step = 1;
     input.value = Math.max(0, values.findIndex(choice => choice.value === value));
     input.disabled = !enabled;
-    input.setAttribute('aria-label', field.label);
+    input.setAttribute('aria-label', name.textContent);
     function showValue() {
       const current = values[Number(input.value)];
       readout.textContent = current.label;
@@ -174,7 +178,7 @@ export function createPartyFormation({panel, identity, send, canUseMic, canJoin 
   function paintRoundSettings(enabled) {
     const defaults = view.roundDefaults;
     const groups = new Map([
-      ['Score target', []], ['Possible Rounds', []], ['Song effects', []], ['Medleys', []],
+      ['Score target', []], ['Possible Rounds', []], ['What can disappear?', []], ['Medleys', []],
       ['Quiz & audience', []], ['Highscores', []], ['Other options', []],
     ]);
     const active = view.roundSchema.options.filter(({key, activity}) => {
