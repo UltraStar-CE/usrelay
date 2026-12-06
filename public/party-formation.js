@@ -48,7 +48,7 @@ const switchOptions = new Set([
 
 function roundSettingGroup({key, activity}) {
   if (key === 'min_target' || key === 'max_target') return 'Score target';
-  if (singingOptions.has(key)) return 'Singing';
+  if (singingOptions.has(key)) return 'Possible Rounds';
   if (songEffects.has(key)) return 'Song effects';
   if (['pass_medley', 'medley_songs', 'micro_seconds'].includes(key)) return 'Medleys';
   if (activity || activityOptions.has(key)) return 'Quiz & audience';
@@ -174,7 +174,7 @@ export function createPartyFormation({panel, identity, send, canUseMic, canJoin 
   function paintRoundSettings(enabled) {
     const defaults = view.roundDefaults;
     const groups = new Map([
-      ['Score target', []], ['Singing', []], ['Song effects', []], ['Medleys', []],
+      ['Score target', []], ['Possible Rounds', []], ['Song effects', []], ['Medleys', []],
       ['Quiz & audience', []], ['Highscores', []], ['Other options', []],
     ]);
     const active = view.roundSchema.options.filter(({key, activity}) => {
@@ -189,7 +189,7 @@ export function createPartyFormation({panel, identity, send, canUseMic, canJoin 
     const sections = [];
     for (const [title, options] of groups) {
       if (!options.length) continue;
-      const collapsible = title !== 'Score target' && title !== 'Singing';
+      const collapsible = title !== 'Score target' && title !== 'Possible Rounds';
       const section = panel.ownerDocument.createElement(collapsible ? 'details' : 'section');
       section.className = 'formation-option-section';
       const heading = panel.ownerDocument.createElement(collapsible ? 'summary' : 'h3');
