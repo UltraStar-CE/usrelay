@@ -308,10 +308,10 @@ test('backing choir cues reach only the designated participant in the same room'
   assert.equal(singing.messages.some(message => message.type === 'party.cue'), false);
 });
 
-test('guessing seals song metadata and media and routes locks only to the current participant', {timeout:10000}, async t => {
+test('a Catalog participant without a phone mic guesses privately while metadata and media stay sealed', {timeout:10000}, async t => {
   const {open, createRoom, phone, port} = await startRelay(t);
   const {host, room} = await createRoom();
-  const {client: player, identity} = await phone(room, 'Participant', 1);
+  const {client: player, identity} = await phone(room, 'Participant', 0, 'catalog');
   assert.equal(room.partyQuizV1, true);
   const {client: other, identity: spectator} = await phone(room, 'Spectator');
   const {host: unrelatedHost, room: unrelatedRoom} = await createRoom();
@@ -348,7 +348,7 @@ test('guessing seals song metadata and media and routes locks only to the curren
   assert.deepEqual((await player.read('party.quiz.result')).lockedFields,['title']);
   const resumed = await open('client');
   resumed.send({type:'client.join',displayCode:room.displayCode,name:identity.name,
-    playerId:identity.playerId,playerToken:identity.playerToken});
+    playerId:identity.playerId,playerToken:identity.playerToken,companionView:'catalog'});
   assert.deepEqual((await resumed.read('party.quiz.state')).lockedFields,['title']);
   assert.equal(JSON.stringify(resumed.messages).includes(secret),false);
   assert.equal(other.messages.some(msg => msg.requestId === 'guess'),false);

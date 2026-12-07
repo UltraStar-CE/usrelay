@@ -41,3 +41,16 @@
   flex: none;
   margin-top: .25rem;
 }
+.party-choir-option[hidden] { display: none; }
+.party-choir-option:not([hidden]) {
+  display: flex;
+  align-items: center;
+  gap: .6rem;
+  min-height: 44px;
+}
+.party-choir-option input[type="checkbox"] {
+  width: 22px;
+  height: 22px;
+  min-height: 0;
+  flex: none;
+}

@@ -17,10 +17,13 @@ export function createPartySeats({panel, identity, send}) {
   const status = panel.querySelector('[role=status]');
   const choir = panel.ownerDocument?.querySelector?.('[data-choir-opt-in]') ??
     panel.querySelector('[data-choir-opt-in]');
+  const choirOption = choir?.closest('label');
   const cue = panel.ownerDocument?.getElementById('partyChoirCue');
   let songSeq = 0;
+  let rehearsalAvailable = false;
   let activeCue, paused;
   function renderCue() {
+    if (choirOption) choirOption.hidden = !rehearsalAvailable;
     if (!cue) return;
     const shown = activeCue && !paused && (activeCue.scored || choir?.checked);
     cue.hidden = !shown;
@@ -104,7 +107,10 @@ export function createPartySeats({panel, identity, send}) {
     handle(message) {
       if (message.type === 'song.started' || message.type === 'song.resumed' ||
           (message.type === 'game.state' && message.state === 'singing')) {
-        if (message.type === 'song.started' || songSeq !== message.songSeq) activeCue = undefined;
+        if (message.type === 'song.started' || songSeq !== message.songSeq) {
+          activeCue = undefined;
+          rehearsalAvailable = false;
+        }
         songSeq = message.songSeq;
         paused = false;
         renderCue();
@@ -115,12 +121,16 @@ export function createPartySeats({panel, identity, send}) {
       } else if (['song.ended', 'audio.stop'].includes(message.type) || message.type === 'game.state') {
         songSeq = 0;
         activeCue = undefined;
+        rehearsalAvailable = false;
         renderCue();
       }
       if (message.type === 'party.cue') {
         if (message.songSeq === songSeq && songSeq > 0) {
           if (message.phase === 'clear') activeCue = undefined;
-          else if (message.phase === 'ready' || message.phase === 'sing') activeCue = message;
+          else if (message.phase === 'ready' || message.phase === 'sing') {
+            activeCue = message;
+            rehearsalAvailable = !message.scored;
+          }
           renderCue();
         }
         return true;
@@ -150,6 +160,7 @@ export function createPartySeats({panel, identity, send}) {
     reset() {
       songSeq = 0;
       activeCue = undefined;
+      rehearsalAvailable = false;
       paused = false;
       renderCue();
       finishRequest();
