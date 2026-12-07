@@ -49,9 +49,11 @@ When the game opens team setup, choose **Join as a singer**. In the
 phone-led setup you can switch teams or create your own team. Joining
 uses a game microphone by default. From the Full client you can request
 your phone as a mic after joining. The game assigns microphones before
-the round. If you arrive later, choose **Join next round** when the game
-offers signup on the results screen. The game opens the next-round
-roster for the organizer to confirm.
+the round. If you arrive during play, choose **Join next round**. Keep the
+companion open and it will open team signup when the game reaches the next
+break. The organizer confirms the roster. While the game is in Party mode, the
+companion shows Party actions and hides the song library and regular playback
+controls. In the Full client, Settings and Lock are still available.
 
 A performance request can be voted on or withdrawn independently of a song like.
 Requests start in insertion order, and controllers can reorder them. With native

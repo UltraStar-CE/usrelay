@@ -73,10 +73,11 @@
         </section>
         <nav id="companionViews" aria-label="Companion views" hidden></nav>
         <section id="partyFormationSignup" class="panel" aria-labelledby="partySignupTitle" hidden>
-          <h2 id="partySignupTitle">Next round signup</h2>
+          <h2 id="partySignupTitle">Join the Party</h2>
           <p role="status"></p>
           <button type="button">Join next round</button>
         </section>
+        <p id="nativePartyStatus">Waiting for the game. Your next Party action will appear here.</p>
         <section id="partyFormation" class="panel" hidden>
           <h2>Join the Party</h2>
           <p data-formation-join-help></p>
@@ -112,14 +113,14 @@
         </section>
         <label class="check-row"><input type="checkbox" data-choir-opt-in> Show backing choir rehearsal cues</label>
         <p id="partyChoirCue" class="panel" role="status" aria-live="polite" hidden></p>
-        <header class="topbar">
+        <header class="topbar" data-song-catalog>
           <div>
             <span id="roomLabel" class="eyebrow">Room ----</span>
             <h1>Song Catalog</h1>
           </div>
         </header>
 
-        <section class="tools-panel">
+        <section class="tools-panel" data-song-catalog>
           <form id="filterForm" class="filter-grid">
             <label class="search-box">
               Search
@@ -194,7 +195,7 @@
           </div>
         </section>
 
-        <section id="songGrid" class="song-grid" aria-live="polite"></section>
+        <section id="songGrid" class="song-grid" aria-live="polite" data-song-catalog></section>
       </section>
     </main>
 

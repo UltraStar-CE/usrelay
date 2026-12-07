@@ -1065,6 +1065,12 @@ body.preview-active .catalog-shell {
 }
 
 #appScreen.quiz-visible > :not(#partyQuiz) { display: none; }
+#appScreen.native-party > :is([data-song-catalog], #companionViews),
+#nativePartyStatus { display: none; }
+#appScreen.native-party > #nativePartyStatus { display: block; }
+#appScreen.native-party:has(> :is(#partyAudience, #partyFormation, #partyFormationSignup, #partySeats):not([hidden])) > #nativePartyStatus,
+#appScreen.native-party.quiz-visible > #nativePartyStatus { display: none; }
+#appScreen.native-party.quiz-visible > #partyFormationSignup:not([hidden]) { display: block; }
 #partyAudience:is([data-kind="cheer"], [data-kind="reaction"]) button { min-height: 44px; margin: .15rem; touch-action: manipulation; }
 #partyQuiz form { display: grid; gap: .75rem; }
 #partyQuiz form[hidden], #partyQuiz label[hidden] { display: none; }

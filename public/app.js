@@ -1119,32 +1119,62 @@ function renderSettings() {
 }
 
 function canShowAdmin() {
-  return state.settings.showAdminControls && state.role === 'controller' &&
-    (!activePartyCompanion() || !['boot','lobby','waiting','party_quiz'].includes(state.gameState));
+  return state.settings.showAdminControls && state.role === 'controller' && !activePartyCompanion();
 }
 
 function activePartyCompanion() {
-  return state.managedCompanionRoles && state.partyActive && !state.radioView;
+  return state.partyActive === true && !radioView;
 }
 
 function companionTabVisible(name) {
   if (name === 'control') return canShowAdmin();
   if (!activePartyCompanion()) return true;
-  if (name === 'mic') return state.role === 'controller' || Number(state.slot) > 0;
-  if (name === 'songs') return state.role === 'controller' && ['main_menu','song_select'].includes(state.gameState);
+  if (name === 'mic') return Number(state.slot) > 0 || Boolean(state.audioContext);
+  if (name === 'songs') return false;
   return true;
 }
 
 function renderCompanionNavigation() {
   document.body.classList.toggle('room-controller', state.role === 'controller');
-  $('adminControlsPreference').hidden = state.role !== 'controller';
+  const party = state.partyActive === true;
+  const changed = appScreen.classList.contains('native-party') !== party;
+  appScreen.classList.toggle('native-party', party);
+  if (changed && radioView) {
+    const radioPanel = $('radioPanel');
+    const audience = $('partyAudience');
+    if (party) {
+      if (document.fullscreenElement === radioPanel) document.exitFullscreen().catch(() => {});
+      radioPanel.before(audience);
+    } else radioPanel.prepend(audience);
+  }
+  state.partyFormation?.setPartyActive(party);
+  $('adminControlsPreference').hidden = state.role !== 'controller' || party;
   const managedGuest = state.managedCompanionRoles && state.role !== 'controller';
   changeRoomButton.hidden = managedGuest;
   leaveRoomButton.hidden = !managedGuest;
   for (const button of document.querySelectorAll('.tab')) {
     button.classList.toggle('hidden', !companionTabVisible(button.dataset.tab));
   }
-  if (activeTabName && !companionTabVisible(activeTabName)) setTab(activeTabName, {remember:false});
+  if (changed && party) {
+    closePlaylistOverlay();
+    stopPhonePreview();
+    if (state.songCatalogInFlight && !state.settings.playMusicOnDevice) {
+      state.nativeSongLoadId = null;
+      state.songCatalogInFlight = false;
+      state.songCatalogRequestedForRoom = '';
+      apiRequests.disconnect();
+    }
+    if (!radioView) {
+      nonPartyTab = activeTabName;
+      setTab('party', {remember:false});
+    }
+  } else if (changed && !radioView) {
+    setTab(nonPartyTab || 'mic', {remember:false});
+    nonPartyTab = null;
+    ensureCatalogRequested('party-ended');
+  } else if (activeTabName && !companionTabVisible(activeTabName)) {
+    setTab(activeTabName, {remember:false});
+  }
 }
 
 function applyRoomRole(role) {
@@ -3334,6 +3364,7 @@ async function requestNativeSongs() {
   } finally { if (state.nativeSongLoadId === loadId) state.songCatalogInFlight = false; }
 }
 async function requestCatalog(options = {}) {
+  if (state.partyActive && !state.settings.playMusicOnDevice) return false;
   if (!state.ws || state.ws.readyState !== WebSocket.OPEN || !state.playerId) {
     if (songLibraryLabel) songLibraryLabel.textContent = 'Connect to a room before loading songs.';
     return false;
@@ -3367,7 +3398,8 @@ function scheduleFullSongListRequest(reason = '', delayMs = 1200) {
 }
 
 function ensureCatalogRequested(reason = 'ensure-catalog') {
-  if (!state.roomId || !state.playerId || state.hostRecovering || state.partyQuiz?.sealed) return;
+  if (!state.roomId || !state.playerId || state.hostRecovering || state.partyQuiz?.sealed ||
+      (state.partyActive && !state.settings.playMusicOnDevice)) return;
   if (state.songLibraryTransfer || state.songCatalogInFlight) return;
   const key = state.roomId;
   if (state.songCatalogRequestedForRoom === key) return;
@@ -5215,6 +5247,7 @@ function renderSlotButtons() {
 const tabScrollPositions = new Map();
 const companionTabs = ['mic', 'songs', 'party', 'control', 'settings'];
 let activeTabName = null;
+let nonPartyTab = null;
 function companionTabFor(name) {
   if (companionTabs.includes(name) && companionTabVisible(name)) return name;
   return activePartyCompanion() ? 'party' : name === 'control' ? 'settings' : 'mic';
@@ -5230,7 +5263,7 @@ function setTab(name, {remember = true} = {}) {
   for (const panel of companionTabs) {
     $(`${panel}Panel`).classList.toggle('hidden', panel !== tabName);
   }
-  if (remember) localStorage.setItem(tabKey, tabName);
+  if (remember && !activePartyCompanion()) localStorage.setItem(tabKey, tabName);
   if (tabName === 'songs') {
     ensureCatalogRequested('songs-tab');
     renderSongSelectState();
@@ -5461,7 +5494,8 @@ async function handleMessage(message) {
       state.lastPersistentLikeSyncKey = '';
     }
     if (!message.quizActive) state.partyQuiz?.reset();
-    if (!message.formationOpen) state.partyFormation?.reset();
+    if (state.roomId !== message.roomId) state.partyFormation?.reset();
+    else if (!message.formationOpen) state.partyFormation?.clearLobby();
     state.lastClientHeartbeatSentMs = 0;
     state.lastClientHeartbeatAckMs = 0;
     state.hostRecovering = false;

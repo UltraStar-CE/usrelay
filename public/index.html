@@ -76,7 +76,7 @@
           <p id="radioStatus" role="status">The native game supplies playback, lyrics and scores. This view never captures a microphone.</p>
         </section>
         <section id="partyFormationSignup" class="panel" aria-labelledby="partySignupTitle" hidden>
-          <h2 id="partySignupTitle">Next round signup</h2>
+          <h2 id="partySignupTitle">Join the Party</h2>
           <p role="status"></p>
           <button type="button">Join next round</button>
         </section>
@@ -158,11 +158,11 @@
           <div id="micLyricsPanel" class="remote-lyrics hidden" aria-live="polite"></div>
           <p id="micStatus" class="fine">Choose a mic to start. Your browser will ask for microphone access.</p>
           <p id="audioLatencyStatus" class="fine" hidden></p>
-          <div class="section-head">
+          <div class="section-head" data-regular-mic>
             <strong>Mic Rooms</strong>
             <span id="micRoomCountLabel" class="muted">--</span>
           </div>
-          <div id="micRoomList" class="mic-room-list"></div>
+          <div id="micRoomList" class="mic-room-list" data-regular-mic></div>
           <ul id="playerList" class="player-list compact-list hidden" aria-label="Players"></ul>
         </section>
 
@@ -224,6 +224,7 @@
         </section>
 
         <section id="partyPanel" class="panel tab-panel hidden">
+          <p id="nativePartyStatus">Waiting for the game. Your next Party action will appear here.</p>
           <section class="remote-list">
             <div class="section-head">
               <strong>Now / Next</strong>
