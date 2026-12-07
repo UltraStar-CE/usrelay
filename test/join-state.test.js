@@ -56,7 +56,13 @@ function companionNavigation(state) {
     if (name === 'hidden') visibility.set(tab,!value);
   }}}));
   const noop = () => {};
+  const classes = new Set();
+  const appScreen = {classList:{contains:name => classes.has(name), toggle(name,value) {
+    if (value) classes.add(name);
+    else classes.delete(name);
+  }}};
   const context = vm.createContext({state,leaveRoomButton,changeRoomButton,
+    appScreen,radioView:false,closePlaylistOverlay:noop,stopPhonePreview:noop,stopDeviceMusic:noop,
     $:id => id === 'adminControlsPreference' ? preference :
       {classList:{toggle:(_name,value) => selections.set(id,!value)}},
     document:{querySelectorAll:() => buttons,body:{classList:{toggle:noop}}},
@@ -112,15 +118,23 @@ test('managed Party falls back to participation when the current tab leaves the 
   state.role = 'controller';
   context.renderCompanionNavigation();
   assert.equal(visibility.get('songs'),false);
-  assert.ok(visibility.get('control'));
+  assert.equal(visibility.get('control'),false);
   context.setTab('control');
   state.gameState = 'party_quiz';
   context.renderCompanionNavigation();
   assert.equal(visibility.get('control'),false);
   assert.equal(selections.get('partyPanel'),true);
+  context.setTab('settings');
+  assert.equal(selections.get('settingsPanel'),true);
   state.gameState = 'song_select';
   context.renderCompanionNavigation();
+  assert.equal(visibility.get('songs'),false);
+  state.partyActive = false;
+  context.renderCompanionNavigation();
   assert.ok(visibility.get('songs'));
+  assert.ok(visibility.get('control'));
+  assert.equal(selections.get('songsPanel'),true);
+  assert.deepEqual(remembered,['songs']);
 });
 
 test('leaving a managed room clears the room link before a reload', () => {

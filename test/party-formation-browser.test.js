@@ -96,7 +96,7 @@ test('late singers can wait, request the next round and join the opened roster w
   const availability = {type:'party.formation.availability',status:'waiting',revision:1,eligible:true};
   ui.handle(availability);
   assert.equal(signup.hidden,false);
-  assert.equal(button.hidden,true);
+  assert.equal(button.hidden,false);
   ui.handle({...availability,status:'available',revision:2,eligible:false});
   assert.equal(signup.hidden,true,'existing singers do not need to join again');
   ui.handle({...availability,status:'available',revision:3});
@@ -112,6 +112,28 @@ test('late singers can wait, request the next round and join the opened roster w
   assert.equal(signup.hidden,true);
   assert.deepEqual(sent[1],{type:'party.formation.join',lobbyId:'next',revision:1,
     requestId:sent[1].requestId,spectator:false,phoneMic:false});
+  ui.reset();
+  assert.equal(signup.hidden,true);
+});
+
+test('a guest can queue and cancel signup during play, then joins when teams open', () => {
+  const {signup,sent,ui} = setupFormation();
+  const button = signup.querySelector('button');
+  ui.setPartyActive(true);
+  assert.equal(signup.hidden,false);
+  button.handlers.click();
+  assert.equal(button.textContent,'Cancel signup');
+  assert.deepEqual(sent,[], 'a running round is never interrupted by signup');
+  button.handlers.click();
+  assert.equal(button.textContent,'Join next round');
+  button.handlers.click();
+  ui.clearLobby();
+  ui.handle({type:'party.formation.availability',status:'available',revision:4,eligible:true});
+  assert.equal(sent[0].type,'party.formation.request');
+  ui.handle({type:'party.formation.state',lobbyId:'open',status:'forming',revision:1,
+    betweenRounds:true,teams:[{id:'one',name:'One'}],participants:[],hostPlayerId:'host'});
+  assert.equal(sent[1].type,'party.formation.join');
+  assert.equal(sent[1].phoneMic,false);
   ui.reset();
   assert.equal(signup.hidden,true);
 });

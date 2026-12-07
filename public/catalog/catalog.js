@@ -1601,7 +1601,8 @@ async function hydrateCachedCatalog() {
 }
 
 async function requestCatalog(options = {}) {
-  if (!state.ws || state.ws.readyState !== WebSocket.OPEN || !state.playerId || state.hostRecovering || state.catalogInFlight) return false;
+  if (!state.ws || state.ws.readyState !== WebSocket.OPEN || !state.playerId || state.hostRecovering ||
+      state.catalogInFlight || state.partyActive) return false;
   if (partyQuiz.sealed) {
     state.catalogRefreshAfterQuiz = true;
     return false;
@@ -1672,11 +1673,32 @@ const partyQuiz = createPartyQuiz({panel:document.getElementById('partyQuiz'), s
 const partyFormation = createPartyFormation({panel:document.getElementById('partyFormation'),
   identity:()=>state, send, canUseMic:false});
 
+function updatePartyView(message) {
+  if (typeof message?.partyActive !== 'boolean' || message.partyActive === state.partyActive) return;
+  state.partyActive = message.partyActive;
+  ui.appScreen.classList.toggle('native-party', state.partyActive);
+  partyFormation.setPartyActive(state.partyActive);
+  if (!state.partyActive) {
+    requestCatalog({reason:'party-ended'});
+    return;
+  }
+  closeModal();
+  if (state.catalogInFlight) {
+    state.requestId = '';
+    state.catalogInFlight = false;
+    apiRequests.disconnect();
+  }
+}
+
 async function handleMessage(message) {
   if (partyAudience.handle(message)) return;
   if (partyQuiz.handle(message)) return;
   if (partyFormation.handle(message)) return;
   if (partySeats.handle(message)) return;
+  if (message.type === 'game.state') {
+    updatePartyView(message);
+    return;
+  }
   if (message.type === 'companion.views') {
     renderCompanionViews(state.displayCode, message.companionViews, 'catalog');
     return;
@@ -1701,9 +1723,13 @@ async function handleMessage(message) {
     state.hostRecovering = false;
     state.catalogRefreshAfterQuiz = false;
     partySeats.reset();
-    if (!sameRoom) partyAudience.reset();
+    if (!sameRoom) {
+      partyAudience.reset();
+      partyFormation.reset();
+      state.partyActive = false;
+      ui.appScreen.classList.remove('native-party');
+    } else if (!message.formationOpen) partyFormation.clearLobby();
     if (!message.quizActive) partyQuiz.reset();
-    if (!message.formationOpen) partyFormation.reset();
     renderCompanionViews(message.displayCode, message.companionViews, 'catalog');
     Object.assign(state, {
       roomId: message.roomId,
@@ -1717,13 +1743,16 @@ async function handleMessage(message) {
       resume:{playerId:state.playerId, playerToken:state.playerToken}};
     ui.joinScreen.classList.add('hidden');
     ui.appScreen.classList.remove('hidden');
+    updatePartyView(message.gameState);
     saveSession();
     startHeartbeat();
     send({ type: 'client.ready' });
     updateStatus('Connected');
     render();
-    const hydrated = sameRoom || await hydrateCachedCatalog();
-    requestCatalog({ forceFull: !hydrated, reason: 'join' });
+    if (!state.partyActive) {
+      const hydrated = sameRoom || await hydrateCachedCatalog();
+      requestCatalog({ forceFull: !hydrated, reason: 'join' });
+    }
     return;
   }
 

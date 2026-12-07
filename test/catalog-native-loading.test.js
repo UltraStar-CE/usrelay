@@ -53,7 +53,7 @@ test('catalog retries an authenticated room without discarding its current brows
   const context = vm.createContext({state, performance:{now:() => 100},
     partyAudience:{suspend:() => calls.push('suspend'), reset:noop, handle:noop},
     partySeats:{reset:noop,handle:noop}, partyQuiz:{reset:noop,handle:noop},
-    partyFormation:{reset:noop,handle:noop}, apiRequests:{disconnect:noop},
+    partyFormation:{reset:noop,clearLobby:noop,handle:noop}, apiRequests:{disconnect:noop},
     ui:{joinScreen:{classList:{add:noop}},appScreen:{classList:{remove:noop}}},
     saveSession:noop, send:noop, render:noop, updateStatus:noop, renderCompanionViews:noop,
     stopPreview:noop, requestCatalog:noop,
@@ -62,7 +62,7 @@ test('catalog retries an authenticated room without discarding its current brows
       timers.set(1,fn);
       return 1;
     },clearTimeout:id => timers.delete(id)}});
-  const start = source.indexOf('async function handleMessage(');
+  const start = source.indexOf('function updatePartyView(');
   vm.runInContext(source.slice(start,source.indexOf('function leaveClosedRoom(',start)),context);
   await context.handleMessage({type:'client.joined',roomId:'room',displayCode:'ABCD',
     role:'controller',playerId:'original',playerToken:'secret',name:'Singer'});
@@ -75,4 +75,27 @@ test('catalog retries an authenticated room without discarding its current brows
   retry();
   assert.deepEqual(JSON.parse(JSON.stringify(calls[2])),['ABCD','Singer',{playerId:'original',playerToken:'secret'},null]);
   for (const [key,value] of Object.entries(filters)) assert.equal(state[key],value);
+});
+
+test('catalog stops a preview and pending library request on entry to Party, then restores browsing', async () => {
+  const calls = [];
+  const state = {catalogInFlight:true, requestId:'old'};
+  const context = vm.createContext({state,
+    ui:{appScreen:{classList:{toggle:(name,value) => calls.push([name,value])}}},
+    partyFormation:{setPartyActive:active => calls.push(['formation',active])},
+    apiRequests:{disconnect:() => calls.push('cancel catalog')},
+    closeModal:() => calls.push('close preview'),
+    requestCatalog:() => calls.push('load catalog'),
+  });
+  const start = source.indexOf('function updatePartyView(');
+  vm.runInContext(source.slice(start,source.indexOf('async function handleMessage(',start)),context);
+  context.updatePartyView({partyActive:true});
+  assert.equal(state.catalogInFlight,false);
+  assert.equal(state.requestId,'');
+  context.updatePartyView({partyActive:true});
+  context.updatePartyView({partyActive:false});
+  assert.deepEqual(calls,[
+    ['native-party',true], ['formation',true], 'close preview', 'cancel catalog',
+    ['native-party',false], ['formation',false], 'load catalog',
+  ]);
 });

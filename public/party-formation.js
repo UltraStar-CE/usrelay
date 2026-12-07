@@ -196,6 +196,8 @@ export function createPartyFormation({panel, identity, send, canUseMic, canJoin 
   organizer.append(settings);
   let view, pending, timer, offeredPreferences, preferenceEdit;
   let signup, signupRequest, signupTimer, signupError;
+  let partyActive = false;
+  let signupWanted = false;
 
   const openSettings = new Set();
 
@@ -267,6 +269,7 @@ export function createPartyFormation({panel, identity, send, canUseMic, canJoin 
     clearDraft();
     finishSignup();
     signup = signupError = undefined;
+    partyActive = signupWanted = false;
     paint();
   }
   function option(text, id) {
@@ -305,12 +308,14 @@ export function createPartyFormation({panel, identity, send, canUseMic, canJoin 
 
   function paint() {
     if (signupPanel) {
-      signupPanel.hidden = Boolean(view) || !canJoin || !signup?.eligible ||
-        (signup.status === 'closed' && !signupRequest);
+      const currentSignup = signup?.status === 'waiting' || signup?.status === 'available';
+      signupPanel.hidden = Boolean(view) || !canJoin || !(partyActive || currentSignup) ||
+        (currentSignup && !signup.eligible);
       signupButton.disabled = Boolean(signupRequest);
-      signupButton.hidden = signup?.status !== 'available';
+      signupButton.hidden = false;
+      signupButton.textContent = signupWanted && !signupRequest ? 'Cancel signup' : 'Join next round';
       signupStatus.textContent = signupRequest ? 'Opening team signup...'
-        : signupError || (signup?.status === 'waiting' ? 'Team signup will open between rounds.'
+        : signupError || (signupWanted ? 'You are queued for team signup when this round finishes.'
           : 'Join a team for the next round. You can sing with a game microphone.');
     }
     panel.hidden = !view;
@@ -434,10 +439,11 @@ export function createPartyFormation({panel, identity, send, canUseMic, canJoin 
     paint();
   }
 
-  signupButton?.addEventListener('click', () => {
+  function requestSignup() {
     if (!signup?.eligible || signup.status !== 'available' || signupRequest || view) return;
     const requestId = newRequestId();
     if (!send({type:'party.formation.request',requestId,revision:signup.revision})) {
+      signupWanted = false;
       signupError = errors.host_unavailable;
       paint();
       return;
@@ -446,9 +452,18 @@ export function createPartyFormation({panel, identity, send, canUseMic, canJoin 
     signupRequest = requestId;
     signupTimer = setTimeout(() => {
       finishSignup();
+      signupWanted = false;
       signupError = errors.host_timeout;
       paint();
     },7500);
+    paint();
+  }
+
+  signupButton?.addEventListener('click', () => {
+    if (signupRequest || view || (!partyActive && !signup?.eligible)) return;
+    signupWanted = !signupWanted;
+    signupError = undefined;
+    if (signupWanted) requestSignup();
     paint();
   });
 
@@ -472,18 +487,33 @@ export function createPartyFormation({panel, identity, send, canUseMic, canJoin 
     if (Object.keys(values).length > 0) action('option', {values});
   });
 
-  return {reset,handle(message) {
+  return {reset, clearLobby() { clearDraft(); paint(); }, setPartyActive(active) {
+    if (partyActive === active) return;
+    partyActive = active;
+    if (!active) {
+      signupWanted = false;
+      finishSignup();
+      signup = signupError = undefined;
+    }
+    paint();
+  }, handle(message) {
     if (message.type === 'party.formation.availability') {
       if (signup && message.revision < signup.revision) return true;
       if (signup?.revision !== message.revision) signupError = undefined;
+      const changed = signup?.revision !== message.revision;
       signup = message;
+      if (message.status !== 'closed' && !message.eligible) signupWanted = false;
+      if (changed && signupWanted) requestSignup();
       paint();
       return true;
     }
     if (message.type === 'party.formation.request.result') {
       if (signupRequest === message.requestId && !message.accepted) {
         finishSignup();
-        signupError = errors[message.reason] || 'The game could not open team signup.';
+        if (message.reason !== 'signup_busy') {
+          signupWanted = false;
+          signupError = errors[message.reason] || 'The game could not open team signup.';
+        }
         paint();
       }
       return true;
@@ -504,8 +534,9 @@ export function createPartyFormation({panel, identity, send, canUseMic, canJoin 
         preferenceEdit = undefined;
       }
       paint();
-      if (signupRequest && view.betweenRounds && !view.micOnly && view.status === 'forming') {
+      if (signupWanted && view.betweenRounds && !view.micOnly && view.status === 'forming') {
         finishSignup();
+        signupWanted = false;
         if (!view.participants.some(person => person.playerId === identity().playerId && !person.spectator))
           action('join',{spectator:false,phoneMic:false});
       }
