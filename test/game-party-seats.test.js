@@ -560,7 +560,7 @@ test('phone-led formation sends a one-team draft and late singers join the next 
     host.send({type:'party.formation.availability',status:'waiting',playerIds:[alice.identity.playerId]});
     const availability = (peer,status) => peer.read('party.formation.availability',message => message.status === status);
     assert.equal((await availability(alice.client,'waiting')).eligible,false);
-    const bob = await phone(room,'Bob',0,'catalog');
+    const bob = await phone(room,'Bob',0,'radio');
     const waiting = await availability(bob.client,'waiting');
     assert.equal(waiting.eligible,true,'reconnected or late clients receive current availability');
     const request = (peer,requestId,revision,fields = {}) => peer.send({type:'party.formation.request',
@@ -586,7 +586,10 @@ test('phone-led formation sends a one-team draft and late singers join the next 
     assert.equal((await result(bob.client,'join-next')).accepted,true);
     act(bob.client,next,'join');
     const updated = await state(alice.client,'next',next.revision);
-    assert.equal(updated.participants.find(player => player.playerId === bob.identity.playerId).teamId,draft.teams[0].id);
+    const joined = updated.participants.find(player => player.playerId === bob.identity.playerId);
+    assert.equal(joined.teamId,draft.teams[0].id);
+    assert.equal(joined.spectator,false);
+    assert.equal(joined.phoneMic,false);
     act(alice.client,updated,'ready');
     const nextDraft = await host.read('party.formation.ready', message => message.lobbyId === 'next');
     assert.deepEqual(nextDraft.teams.map(team => [team.id,team.players.map(player => player.name)]),

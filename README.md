@@ -51,9 +51,10 @@ uses a game microphone by default. From the Full client you can request
 your phone as a mic after joining. The game assigns microphones before
 the round. If you arrive during play, choose **Join next round**. Keep the
 companion open and it will open team signup when the game reaches the next
-break. The organizer confirms the roster. While the game is in Party mode, the
-companion shows Party actions and hides the song library and regular playback
-controls. In the Full client, Settings and Lock are still available.
+break. The organizer confirms the roster. When the game enters Party, every
+connected companion switches to Party automatically, including Catalog and
+Radio. Players can join teams from any view. Phone mic assignment remains a
+Full client feature. The game restores the regular views when Party ends.
 
 A performance request can be voted on or withdrawn independently of a song like.
 Requests start in insertion order, and controllers can reorder them. With native

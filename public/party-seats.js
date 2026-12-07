@@ -9,7 +9,7 @@ const rejectionMessages = {
   lobby_closed: 'Team setup has closed.'
 };
 
-export function createPartySeats({panel, identity, send}) {
+export function createPartySeats({panel, identity, send, canUseMic = true}) {
   const choices = panel.querySelector('select');
   const mic = panel.querySelector('input');
   const button = panel.querySelector('button');
@@ -43,7 +43,7 @@ export function createPartySeats({panel, identity, send}) {
     panel.hidden = !roster?.seats.length;
     const selected = choices.value;
     const ownSelected = Boolean(claimed && claimed === selected);
-    mic.closest('label').hidden = !ownSelected || !(Number(player.slot) > 0);
+    mic.closest('label').hidden = !canUseMic || !ownSelected || !(Number(player.slot) > 0);
     mic.checked = ownSelected && Boolean(confirmedMic);
     mic.disabled = Boolean(pending);
     button.hidden = ownSelected;

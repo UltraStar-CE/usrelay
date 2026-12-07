@@ -1,7 +1,7 @@
 import {songLanguages, songInitial} from '/song-metadata.js';
 import {createApiRequests} from '/api-requests.js';
 import {loadSongs} from '/song-query.js';
-import {followCompanionView, renderCompanionViews} from '/companion-views.js';
+import {followCompanionView, partyActiveFromState, renderCompanionViews, renderPartyHome} from '/companion-views.js';
 import {createPartySeats} from '/party-seats.js';
 import {createPartyAudience} from '/party-audience.js';
 import {createPartyQuiz} from '/party-quiz.js';
@@ -1656,7 +1656,7 @@ async function finishCatalogTransfer(message) {
 }
 
 const partySeats = createPartySeats({
-  panel:document.getElementById('partySeats'), identity:()=>state, send
+  panel:document.getElementById('partySeats'), identity:()=>state, send, canUseMic:false
 });
 const partyAudience = createPartyAudience({panel:document.getElementById('partyAudience'), send:send});
 const partyQuiz = createPartyQuiz({panel:document.getElementById('partyQuiz'), send,
@@ -1674,8 +1674,10 @@ const partyFormation = createPartyFormation({panel:document.getElementById('part
   identity:()=>state, send, canUseMic:false});
 
 function updatePartyView(message) {
-  if (typeof message?.partyActive !== 'boolean' || message.partyActive === state.partyActive) return;
-  state.partyActive = message.partyActive;
+  const active = partyActiveFromState(message, state.partyActive);
+  renderPartyHome(active, state.name);
+  if (active === state.partyActive) return;
+  state.partyActive = active;
   ui.appScreen.classList.toggle('native-party', state.partyActive);
   partyFormation.setPartyActive(state.partyActive);
   if (!state.partyActive) {

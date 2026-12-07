@@ -230,7 +230,7 @@ export class PartyFormation {
         (action !== 'party.formation.team' || message.teamId !== member?.teamId))
       return {reason:'mic_only'};
     if (action === 'party.formation.join') {
-      const spectator = message.spectator === true || actor.role === 'spectator' || actor.companionView === 'radio';
+      const spectator = message.spectator === true || actor.role === 'spectator';
       const count = [...this.members.values()].filter(value => !value.spectator).length +
         this.teams.reduce((sum, team) => sum + (team.localCount || 0), 0);
       if (!spectator && (!member || member.spectator) && count >= this.maxParticipants) return {reason:'lobby_full'};

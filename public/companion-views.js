@@ -1,5 +1,17 @@
 const labels = {full: 'Full client', catalog: 'Catalog', radio: 'Radio'};
 
+export function partyActiveFromState(message, previous) {
+  if (typeof message?.partyActive === 'boolean') return message.partyActive;
+  if (message?.state === 'main_menu') return false;
+  return typeof message?.state === 'string' && message.state.startsWith('party_') ? true : previous;
+}
+
+export function renderPartyHome(active, name) {
+  const home = document.getElementById('partyHome');
+  home.hidden = !active;
+  home.querySelector('[data-party-name]').textContent = active ? name : '';
+}
+
 export function followCompanionView(message, current, location = window.location) {
   const {displayCode, view} = message;
   if (!/^[A-Z2-9]{4}$/.test(displayCode || '')) return false;

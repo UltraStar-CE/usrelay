@@ -54,3 +54,12 @@
   min-height: 0;
   flex: none;
 }
+#partyHome:not([hidden]) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: .35rem 1rem;
+}
+#partyHome :is(h1, p) { margin: 0; }
+#partyHome [data-party-name] { overflow-wrap: anywhere; }
