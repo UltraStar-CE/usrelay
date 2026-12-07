@@ -35,3 +35,28 @@ test('radio clears a stale disconnect warning after the game recovers',()=>{
   display.render();
   assert.equal(elements.get('radioStatus').textContent,'');
 });
+
+test('radio transport controls follow controller role, game phase, and native capabilities', () => {
+  const elements = new Map();
+  const document = {getElementById(id) {
+    if (!elements.has(id)) elements.set(id,{children:[],textContent:'',addEventListener() {}});
+    return elements.get(id);
+  }};
+  const current = {role:'singer',gameState:'singing',continuousActive:true,
+    songSelect:{apiCapabilities:['game.pause','continuous.skip']}};
+  const display = createRadioDisplay({document,state:()=>current,position:()=>0,progress:()=>0,
+    renderLyrics(){},control(){},music(){},wake(){}});
+  display.render();
+  assert.equal(elements.get('radioPause').hidden,true);
+  assert.equal(elements.get('radioNext').hidden,true);
+  current.role = 'controller';
+  display.render();
+  assert.equal(elements.get('radioPause').hidden,false);
+  assert.equal(elements.get('radioNext').hidden,false);
+  assert.equal(elements.get('radioPrevious').hidden,true);
+  current.gameState = 'song_select';
+  current.continuousActive = false;
+  display.render();
+  assert.equal(elements.get('radioPause').hidden,true);
+  assert.equal(elements.get('radioNext').hidden,true);
+});

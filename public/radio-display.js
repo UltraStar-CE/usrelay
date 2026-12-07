@@ -7,9 +7,12 @@ export function createRadioDisplay({document,state,position,progress,renderLyric
   const status=document.getElementById('radioStatus'),title=document.getElementById('radioTitle');
   const bar=document.getElementById('radioProgress'),scores=document.getElementById('radioScores');
   document.getElementById('radioMusic').addEventListener('click',()=>music());
-  document.getElementById('radioPrevious').addEventListener('click',()=>control('continuous.previous'));
-  document.getElementById('radioNext').addEventListener('click',()=>control('continuous.skip'));
-  document.getElementById('radioPause').addEventListener('click',()=>control(state().gameState==='paused'?'game.resume':'game.pause'));
+  const previous = document.getElementById('radioPrevious'), next = document.getElementById('radioNext');
+  const pause = document.getElementById('radioPause');
+  const pauseCommand = () => state().gameState === 'paused' ? 'game.resume' : 'game.pause';
+  previous.addEventListener('click',()=>control('continuous.previous'));
+  next.addEventListener('click',()=>control('continuous.skip'));
+  pause.addEventListener('click',()=>control(pauseCommand()));
   document.getElementById('radioWake').addEventListener('click',()=>wake());
   document.getElementById('radioFullscreen').addEventListener('click',async()=>{
     try {if(document.fullscreenElement)await document.exitFullscreen();else await root.requestFullscreen();}
@@ -25,8 +28,15 @@ export function createRadioDisplay({document,state,position,progress,renderLyric
     bar.value=progress();
     const showScores=document.getElementById('radioShowScores').checked;
     scores.textContent=showScores?(current.scoreSnapshot?.players||[]).map(p=>`${p.name||`Player ${p.slot}`}: ${p.scoreTotal||0}`).join(' / '):'';
-    document.getElementById('radioPause').textContent=current.gameState==='paused'?'Resume':'Pause';
-    if(current.hostRecovering)status.textContent='Game disconnected. Reconnecting...';
+    const capabilities = current.songSelect?.apiCapabilities;
+    const canControl = current.role === 'controller' && !current.hostRecovering;
+    const hasCommand = command => !Array.isArray(capabilities) || capabilities.includes(command);
+    previous.hidden = !canControl || !current.continuousActive || !hasCommand('continuous.previous');
+    next.hidden = !canControl || !current.continuousActive || !hasCommand('continuous.skip');
+    pause.hidden = !canControl || !['singing','paused'].includes(current.gameState) || !hasCommand(pauseCommand());
+    pause.textContent = current.gameState === 'paused' ? 'Resume' : 'Pause';
+    if(current.hostRecovering)status.textContent=current.relayRecovering
+      ? 'Connection lost. Reconnecting...' : 'Game disconnected. Reconnecting...';
     else if(recovering)status.textContent='';
     recovering=Boolean(current.hostRecovering);
   }};

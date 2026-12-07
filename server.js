@@ -29,7 +29,6 @@ const maxPayloadBytes = Number(process.env.USDX_MAX_WS_PAYLOAD_BYTES || 64 * 102
 const maxAvatarUploadBytes = Number(process.env.USDX_MAX_AVATAR_UPLOAD_BYTES || 700 * 1024);
 const maxAvatarDimension = Number(process.env.USDX_MAX_AVATAR_DIMENSION || 1024);
 const slotSwitchCooldownMs = Number(process.env.USDX_SLOT_SWITCH_COOLDOWN_MS || 200);
-const allPlayersAreControllers = true;
 const websocketCompressionThresholdBytes = 512;
 const websocketDeflateTail = Buffer.from([0x00, 0x00, 0xff, 0xff]);
 const debugToken = String(process.env.USDX_DEBUG_TOKEN || '');
@@ -79,9 +78,21 @@ function roomViews(room) {
 function updateCompanionViews(room, policy) {
   room.companionViews = policy;
   for (const player of room.players.values()) {
-    if (!policy.enabled.includes(player.companionView)) removePlayerFromRoom(room, player, 'companion_view_disabled');
+    if (policy.enabled.includes(player.companionView)) continue;
+    if (player.followHostView) {
+      player.followingHostView = true;
+      sendDefaultCompanionView(player.conn, room);
+      player.conn?.close();
+    } else {
+      removePlayerFromRoom(room, player, 'companion_view_disabled');
+    }
   }
   broadcastPlayers(room, {type:'companion.views', protocol:protocolVersion, companionViews:policy});
+}
+
+function sendDefaultCompanionView(conn, room) {
+  conn?.sendJson({type:'join.use_default', protocol:protocolVersion, displayCode:room.displayCode,
+    view:roomViews(room).default});
 }
 
 function nowIso() {
@@ -512,6 +523,7 @@ function createRoom(hostConn, hello, webApp, companionViews) {
   hostConn.hostToken = hostToken;
   hostConn.sendJson({
     type: 'room.created',
+    managedCompanionRolesV1: managedCompanionRoles(room),
     partyQuizV1: true,
     partyAudienceV1: true,
     partyCheerV1: true,
@@ -596,6 +608,7 @@ function canReact(player) {
 
 function sendCheerResult(room) {
   const audience = room.audience;
+  if (audience.suspended) return;
   clearTimeout(audience.batchTimer);
   clearTimeout(audience.expiryTimer);
   audience.batchTimer = null;
@@ -627,6 +640,8 @@ function handleHostAudience(room, msg) {
   if (!audience.open(msg,spectators)) return;
   closeAudience(room);
   room.audience = audience;
+  if (hasReactionControls(audience.kind) && ['singing', 'paused'].includes(room.gameState?.state))
+    audience.songSeq = room.gameState.songSeq;
   room.lastAudienceId = audience.id;
   audience.timer = setTimeout(() => closeAudience(room,true), audience.remaining());
   audience.timer.unref?.();
@@ -637,8 +652,43 @@ function handleHostAudience(room, msg) {
   }
 }
 
+function suspendAudience(room) {
+  const audience = room.audience;
+  if (!hasReactionControls(audience?.kind)) {
+    closeAudience(room);
+    return;
+  }
+  audience.suspended = true;
+  clearTimeout(audience.batchTimer);
+  clearTimeout(audience.expiryTimer);
+  audience.batchTimer = null;
+  audience.result(); // Drop pending visuals during the disconnected interval.
+  for (const player of room.players.values())
+    player.conn?.sendJson({...audience.view(player.playerId), protocol:protocolVersion});
+}
+
+function reconcileReactionSong(room, playing, songSeq) {
+  const audience = room.audience;
+  if (!hasReactionControls(audience?.kind)) return;
+  if (!playing) return closeAudience(room);
+  if (!Number.isSafeInteger(songSeq) || songSeq < 1) return;
+  if (audience.songSeq != null && audience.songSeq !== songSeq) return closeAudience(room);
+  if (!audience.suspended) {
+    audience.songSeq = songSeq;
+    return;
+  }
+  if (audience.songSeq == null || !audience.remaining()) {
+    closeAudience(room);
+    return;
+  }
+  audience.suspended = false;
+  for (const player of room.players.values())
+    player.conn?.sendJson({...audience.view(player.playerId), protocol:protocolVersion});
+  if (audience.kind === 'cheer') sendCheerResult(room);
+}
+
 function interruptQuiz(room) {
-  closeAudience(room);
+  suspendAudience(room);
   if (!room.quiz?.phase || room.quiz.interrupted) return;
   room.quiz.interrupt();
   for (const player of room.players.values())
@@ -653,6 +703,7 @@ function resumeRoom(hostConn, hello, webApp, companionViews) {
   if (!room || room.hostToken !== hostToken) return null;
   if (room.host && !room.host.closed && room.host !== hostConn) {
     interruptQuiz(room);
+    closeFormationSignup(room, 'host_unavailable');
     room.host.close();
   }
   attachHostToRoom(hostConn, room, hostToken);
@@ -669,6 +720,7 @@ function resumeRoom(hostConn, hello, webApp, companionViews) {
   if (companionViews) updateCompanionViews(room, companionViews);
   hostConn.sendJson({
     type: 'room.resumed',
+    managedCompanionRolesV1: managedCompanionRoles(room),
     ...(room.quiz?.interrupted && {interruptedQuizId:room.quiz.id}),
     partyQuizV1: true,
     partyAudienceV1: true,
@@ -683,12 +735,13 @@ function resumeRoom(hostConn, hello, webApp, companionViews) {
     expiresAt: room.expiresAt,
     p2p: publicP2pConfig(room)
   });
+  refreshControllerPlayerId(room);
   for (const player of room.players.values()) {
     hostConn.sendJson(playerAssignedMessage(room, player, { type: 'player.joined', resumed: true }));
   }
   sendRemotePlayersSnapshotToHost(room);
   broadcastPlayers(room, {type:'host.resumed',protocol:protocolVersion,
-    roomId:room.roomId,displayCode:room.displayCode});
+    roomId:room.roomId,displayCode:room.displayCode,managedCompanionRolesV1:managedCompanionRoles(room)});
   if (room.formation) broadcastFormation(room);
   updateRoomGameState(room);
   broadcastPlaylistAutomation(room);
@@ -765,6 +818,7 @@ function startPlaylistCountdown(room, fields = {}) {
 function removeRoom(room, reason) {
   if (!room || !roomsById.has(room.roomId)) return;
   clearTimeout(room.formation?.timer);
+  clearTimeout(room.formationSignupRequest?.timer);
   closeAudience(room);
   clearPlaylistCountdown(room);
   if (room.hostDisconnectTimer) {
@@ -805,6 +859,7 @@ function markHostDisconnected(room, reason = 'disconnect') {
   room.hostDisconnectedAtMs = Date.now();
   room.partySeats = null;
   room.partySeatClaims.clear();
+  closeFormationSignup(room, 'host_unavailable');
   room.lastSeenMs = Date.now();
   broadcastRoom(room, {
     type: 'host.disconnected',
@@ -829,34 +884,23 @@ function nextSlot(room) {
   return null;
 }
 
-function hasController(room) {
-  if (allPlayersAreControllers) return false;
+function managedCompanionRoles(room) {
+  return room.capabilities.includes('managedCompanionRolesV1');
+}
+
+function refreshControllerPlayerId(room, joining = null) {
+  const managed = managedCompanionRoles(room);
+  const current = room.players.get(room.controllerPlayerId);
+  if (!managed || (!isLivePlayer(current) && !current?.followingHostView)) {
+    const active = [...room.players.values()].find(isLivePlayer);
+    room.controllerPlayerId = active?.playerId ?? (managed ? current?.playerId : null) ?? null;
+  }
   for (const player of room.players.values()) {
-    if (player.role === 'controller') return true;
+    const role = !managed || room.controllerPlayerId === player.playerId ? 'controller' : 'singer';
+    if (player.role === role) continue;
+    player.role = role;
+    if (player !== joining) broadcastRoom(room, playerAssignedMessage(room, player));
   }
-  return false;
-}
-
-function refreshControllerPlayerId(room) {
-  if (allPlayersAreControllers) {
-    const next = [...room.players.values()].find((candidate) => isLivePlayer(candidate)) || null;
-    room.controllerPlayerId = next?.playerId || null;
-    return;
-  }
-  if (room.controllerPlayerId && room.players.get(room.controllerPlayerId)?.role === 'controller' && isLivePlayer(room.players.get(room.controllerPlayerId))) return;
-  const next = [...room.players.values()].find((candidate) => candidate.role === 'controller' && isLivePlayer(candidate)) || null;
-  room.controllerPlayerId = next?.playerId || null;
-}
-
-function enforceControllerRole(player) {
-  if (allPlayersAreControllers && player) player.role = 'controller';
-  return player;
-}
-
-function enforceRoomControllerRoles(room) {
-  if (!allPlayersAreControllers || !room) return;
-  for (const player of room.players.values()) enforceControllerRole(player);
-  refreshControllerPlayerId(room);
 }
 
 function isLivePlayer(player) {
@@ -898,7 +942,7 @@ function rateLimitJoin(ip) {
 }
 
 function updateRoomGameState(room, options = {}) {
-  enforceRoomControllerRoles(room);
+  refreshControllerPlayerId(room);
   room.gameState = {
     ...room.gameState,
     protocol: protocolVersion,
@@ -916,7 +960,6 @@ function updateRoomGameState(room, options = {}) {
 }
 
 function publicPlayer(player) {
-  enforceControllerRole(player);
   return {
     slot: player.slot,
     playerId: player.playerId,
@@ -994,33 +1037,6 @@ function removePlayerFromRoom(room, target, reason) {
   return true;
 }
 
-function setPlayerRole(room, player, role) {
-  if (!room || !player || !['singer', 'controller'].includes(role)) return false;
-  if (allPlayersAreControllers) role = 'controller';
-  player.role = role;
-  if (role === 'controller' && !room.controllerPlayerId) room.controllerPlayerId = player.playerId;
-  if (role !== 'controller' && room.controllerPlayerId === player.playerId) room.controllerPlayerId = null;
-  refreshControllerPlayerId(room);
-  const assigned = {
-    type: 'player.assigned',
-    protocol: protocolVersion,
-    roomId: room.roomId,
-    playerId: player.playerId,
-    name: player.name,
-    slot: player.slot,
-    role: player.role,
-    difficultyMode: player.difficultyMode || 'free',
-    difficulty: sanitizeDifficulty(player.difficulty, player.difficultyMode),
-    avatarId: player.avatarId || '',
-    avatarFile: player.avatarFile || '',
-    avatarUrl: avatarUrlForFile(player.avatarFile),
-    micDelayMs: player.micDelayMs || 0
-  };
-  broadcastRoom(room, assigned);
-  updateRoomGameState(room);
-  return true;
-}
-
 function slotSwitchRateLimited(player, requestedSlot) {
   if (!player || Number(player.slot || 0) === Number(requestedSlot || 0)) return false;
   const now = Date.now();
@@ -1038,7 +1054,6 @@ function markSlotSwitch(player, requestedSlot) {
 }
 
 function playerAssignedMessage(room, player, extra = {}) {
-  enforceControllerRole(player);
   return {
     type: 'player.assigned',
     protocol: protocolVersion,
@@ -1059,7 +1074,6 @@ function playerAssignedMessage(room, player, extra = {}) {
 }
 
 function playerProfileMessage(room, player, extra = {}) {
-  enforceControllerRole(player);
   return {
     type: 'player.profile.updated',
     protocol: protocolVersion,
@@ -1081,7 +1095,6 @@ function validMicrophoneCalibrationId(value) {
 }
 
 function remotePlayersSnapshotMessage(room) {
-  enforceRoomControllerRoles(room);
   return {
     type: 'remote.players.snapshot',
     protocol: protocolVersion,
@@ -1374,6 +1387,7 @@ function requestCatalogFromHost(conn, room, player, options = {}) {
 function sendSongRuntimeSnapshot(conn, room) {
   if (room.quiz?.sealed) return;
   if (room.lastApiState) conn.sendJson(room.lastApiState);
+  if (room.lastContinuousState) conn.sendJson(room.lastContinuousState);
   if (room.lastSongStarted) conn.sendJson(room.lastSongStarted);
   if (room.lastSongLyrics) conn.sendJson(room.lastSongLyrics);
   if (room.lastScreenInfo) conn.sendJson(room.lastScreenInfo);
@@ -1561,6 +1575,16 @@ function handleHostMessage(conn, msg) {
     if (conn === room.host) handleHostFormation(conn, room, msg);
     return;
   }
+  if (msg.type === 'party.formation.availability') {
+    if (conn === room.host) updateFormationSignup(room,msg);
+    return;
+  }
+  if (msg.type === 'party.formation.request.result') {
+    const request = room.formationSignupRequest;
+    if (conn === room.host && request?.requestId === msg.requestId && request?.playerId === msg.playerId &&
+        typeof msg.accepted === 'boolean') finishFormationSignup(room,msg.accepted,msg.reason);
+    return;
+  }
   if (msg.type === 'party.quiz.state') {
     if (conn !== room.host) return;
     room.quiz ||= new PartyQuiz();
@@ -1572,10 +1596,12 @@ function handleHostMessage(conn, msg) {
     if (!accepted) { ack(); return; }
     if (room.quiz.sealed) {
       closeAudience(room,true);
+      closeFormationSignup(room,'signup_closed');
       for (const key of ['lastApiState','lastSongStarted','lastSongLyrics','lastScreenInfo',
         'lastSongSelectState','lastSongLibraryProgress','lastCatalogManifest','lastContinuousState']) room[key] = null;
       room.gameState = {type:'game.state', protocol:protocolVersion, state:'party_quiz',
-        seq:(Number(room.gameState?.seq) || 0) + 1};
+        partyActive:true, seq:(Number(room.gameState?.seq) || 0) + 1};
+      broadcastPlayers(room, room.gameState);
       room.catalogRequests?.clear();
       for (const [id, request] of previewRequests)
         if (request.room === room) cancelPreviewRequest(id, 'private_quiz');
@@ -1647,6 +1673,7 @@ function handleHostMessage(conn, msg) {
     return;
   }
   if (msg.type === 'game.state') {
+    if (conn === room.host) reconcileReactionSong(room, ['singing', 'paused'].includes(msg.state), msg.songSeq);
     if (room.lastScreenInfo?.screen !== msg.state) room.lastScreenInfo = null;
     if (!['singing', 'paused'].includes(msg.state)) {
       room.lastSongStarted = null;
@@ -1657,9 +1684,8 @@ function handleHostMessage(conn, msg) {
       seq: Math.max(Number(room.gameState?.seq) || 0, Number(msg.seq) || 0) + 1,
       protocol: protocolVersion,
       players: mergeHostPlayersWithRoomSlots(room, msg.players),
-      controllerPlayerId: msg.controllerPlayerId !== undefined && msg.controllerPlayerId !== null
-        ? msg.controllerPlayerId
-        : room.controllerPlayerId,
+      controllerPlayerId: managedCompanionRoles(room) ? room.controllerPlayerId
+        : msg.controllerPlayerId ?? room.controllerPlayerId,
       maxPlayers: room.maxPlayers,
       inputs: room.inputs || [],
       playerColors: room.playerColors || [],
@@ -1695,7 +1721,6 @@ function handleHostMessage(conn, msg) {
         );
         if (!occupied) player.slot = requestedSlot;
       }
-      if (['singer', 'controller'].includes(String(msg.role || ''))) player.role = String(msg.role);
       const assigned = playerAssignedMessage(room, player);
       player.conn?.sendJson(assigned);
       broadcastPlayers(room, assigned);
@@ -1721,12 +1746,17 @@ function handleHostMessage(conn, msg) {
 
   if (msg.type === 'screen.info') {
     room.lastScreenInfo = { ...msg, protocol: protocolVersion };
+  } else if (msg.type === 'continuous.state') {
+    room.lastContinuousState = { ...msg, protocol: protocolVersion };
   } else if (msg.type === 'song.started') {
+    if (conn === room.host) reconcileReactionSong(room, true, msg.songSeq);
     room.lastSongStarted = { ...msg, protocol: protocolVersion };
     room.lastSongLyrics = null;
   } else if (msg.type === 'song.lyrics') {
     room.lastSongLyrics = { ...msg, protocol: protocolVersion };
   } else if (msg.type === 'song.ended') {
+    if (conn === room.host && hasReactionControls(room.audience?.kind) &&
+        msg.songSeq === room.audience.songSeq) closeAudience(room, true);
     room.lastSongStarted = null;
     room.lastSongLyrics = null;
   } else if (msg.type === 'song.select.state') {
@@ -1794,7 +1824,8 @@ function handleHostMessage(conn, msg) {
         seatId: seat.seatId,
         name: seat.name.slice(0, 256),
         teamName: seat.teamName.slice(0, 256),
-        playerId: typeof seat.playerId === 'string' ? seat.playerId.slice(0, 128) : ''
+        playerId: typeof seat.playerId === 'string' ? seat.playerId.slice(0, 128) : '',
+        ...(typeof seat.phoneMic === 'boolean' && {phoneMic:seat.phoneMic})
       });
     }
     room.partySeats = {type:'party.seats', protocol:protocolVersion, roomId:room.roomId, revision:msg.revision, seats};
@@ -1849,9 +1880,10 @@ function handleClientJoin(conn, msg) {
     conn.sendJson({
       type: 'error',
       protocol: protocolVersion,
-      code: 'room.closed',
+      code: 'host.reconnecting',
       reason: 'host_disconnected'
     });
+    conn.close();
     return;
   }
   if (roomHostGraceExpired(room)) {
@@ -1877,8 +1909,9 @@ function handleClientJoin(conn, msg) {
 
   const views = roomViews(room);
   const view = msg.companionView ?? 'full';
-  if (msg.useDefaultView === true && view === 'full' && views.default !== view) {
-    conn.sendJson({type:'join.use_default', protocol:protocolVersion, displayCode:room.displayCode});
+  if ((msg.useDefaultView === true && views.default !== view) ||
+      (msg.followHostView === true && !views.enabled.includes(view))) {
+    sendDefaultCompanionView(conn, room);
     return;
   }
   if (!views.enabled.includes(view)) {
@@ -1900,9 +1933,11 @@ function handleClientJoin(conn, msg) {
       resumed.conn.close();
     }
     room.partySeatClaims.delete(resumed.playerId);
-    enforceControllerRole(resumed);
     resumed.conn = conn;
     resumed.companionView = view;
+    resumed.followHostView = msg.followHostView === true;
+    resumed.followingHostView = false;
+    if (resumed.followHostView && view !== 'full') resumed.slot = 0;
     applyPlayerProfile(resumed, profileFromMessage(msg, resumed));
     resumed.micDelayMs = micDelayFromSettings(msg.settings, resumed.micDelayMs);
     resumed.microphoneCalibrationId = validMicrophoneCalibrationId(msg.microphoneCalibrationId) ??
@@ -1912,9 +1947,11 @@ function handleClientJoin(conn, msg) {
     conn.kind = 'client';
     conn.room = room;
     conn.player = resumed;
+    refreshControllerPlayerId(room, resumed);
     conn.sendJson({
       type: 'client.joined',
       protocol: protocolVersion,
+      managedCompanionRolesV1: managedCompanionRoles(room),
       roomId: room.roomId,
       displayCode: room.displayCode,
       playerId: resumed.playerId,
@@ -1933,6 +1970,8 @@ function handleClientJoin(conn, msg) {
       gamePlayerCount: activeGamePlayerCount(room),
       controllerPlayerId: room.controllerPlayerId,
       gameState: room.gameState,
+      formationOpen: Boolean(room.formation),
+      quizActive: Boolean(room.quiz?.phase),
       webApp: room.webApp || 'default',
       companionViews: views,
       rawPcmV1: room.capabilities.includes('rawPcmV1'),
@@ -1943,7 +1982,8 @@ function handleClientJoin(conn, msg) {
       resumed: true
     });
     updateReactionEligibility(room, resumed);
-    if (room.audience) conn.sendJson({...room.audience.view(resumed.playerId), protocol:protocolVersion});
+    const audienceState = room.audience?.view(resumed.playerId) || {type:'party.audience.state', remainingMs:0};
+    conn.sendJson({...audienceState, protocol:protocolVersion});
     if (room.quiz?.phase) conn.sendJson({...room.quiz.view(resumed.playerId), protocol:protocolVersion});
     sendSongRuntimeSnapshot(conn, room);
     if (room.partySeats) conn.sendJson(room.partySeats);
@@ -1957,7 +1997,7 @@ function handleClientJoin(conn, msg) {
   }
 
   const requestedSlot = Number(msg.preferredSlot || 0);
-  const preferredSlotAvailable = Number.isInteger(requestedSlot) &&
+  const preferredSlotAvailable = view === 'full' && Number.isInteger(requestedSlot) &&
     requestedSlot > 0 &&
     requestedSlot <= room.maxPlayers &&
     !room.inputs?.some(input=>input.local&&input.slot===requestedSlot) &&
@@ -1966,9 +2006,6 @@ function handleClientJoin(conn, msg) {
 
   const playerId = randomId('p');
   const playerToken = randomId('player');
-  const role = allPlayersAreControllers
-    ? 'controller'
-    : (!hasController(room) ? 'controller' : 'singer');
   const profile = profileFromMessage(msg, {});
   const player = {
     playerId,
@@ -1980,8 +2017,8 @@ function handleClientJoin(conn, msg) {
     avatarFile: profile.avatarFile,
     songLibraryHash: String(msg.songLibraryHash || ''),
     slot,
-    role,
     companionView: view,
+    followHostView: msg.followHostView === true,
     micDelayMs: micDelayFromSettings(msg.settings),
     microphoneCalibrationId: validMicrophoneCalibrationId(msg.microphoneCalibrationId),
     conn,
@@ -1990,21 +2027,22 @@ function handleClientJoin(conn, msg) {
     lastSlotSwitchMs: 0,
     resumeTimer: null
   };
-  if (role === 'controller' && !room.controllerPlayerId) room.controllerPlayerId = playerId;
   room.players.set(playerId, player);
   conn.kind = 'client';
   conn.room = room;
   conn.player = player;
+  refreshControllerPlayerId(room, player);
 
   conn.sendJson({
     type: 'client.joined',
     protocol: protocolVersion,
+    managedCompanionRolesV1: managedCompanionRoles(room),
     roomId: room.roomId,
     displayCode: room.displayCode,
     playerId,
     playerToken,
     slot,
-    role,
+    role: player.role,
     name: player.name,
     difficultyMode: player.difficultyMode,
     difficulty: player.difficulty,
@@ -2032,18 +2070,90 @@ function handleClientJoin(conn, msg) {
   sendSongRuntimeSnapshot(conn, room);
   if (room.partySeats) conn.sendJson(room.partySeats);
   if (room.formation) conn.sendJson(formationSnapshot(room));
+  sendFormationSignup(room,player);
   sendSongSelectSnapshot(conn, room, player);
   if (!room.quiz?.sealed) conn.sendJson(playlistAutomationPayload(room));
   broadcastRoom(room, playerAssignedMessage(room, player));
   sendRemotePlayersSnapshotToHost(room);
   updateRoomGameState(room);
-  log('player.joined', { roomId: room.roomId, displayCode: room.displayCode, playerId, slot, role });
+  log('player.joined', { roomId: room.roomId, displayCode: room.displayCode, playerId, slot, role:player.role });
 }
 
 const PARTY_SEAT_CLAIM_TIMEOUT_MS = 8000;
 
 function validPartyRequestId(requestId) {
   return typeof requestId === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(requestId);
+}
+
+function formationSignupEligible(signup, player) {
+  return player.role !== 'spectator' && player.companionView !== 'radio' && !signup.singers.has(player.playerId);
+}
+
+function sendFormationSignup(room, player) {
+  const signup = room.formationSignup;
+  if (!signup) return;
+  player.conn?.sendJson({type:'party.formation.availability',protocol:protocolVersion,
+    status:signup.status,revision:signup.revision,eligible:formationSignupEligible(signup,player)});
+}
+
+function updateFormationSignup(room, {status,playerIds}) {
+  if (!['waiting','available','closed'].includes(status) ||
+      (playerIds !== undefined && (!Array.isArray(playerIds) || playerIds.length > maxPartyParticipants ||
+        playerIds.some(id => !validPartyRequestId(id))))) return;
+  const singers = new Set(playerIds ?? room.formationSignup?.singers);
+  const previous = room.formationSignup;
+  if (previous?.status === status && previous.singers.size === singers.size &&
+      [...singers].every(id => previous.singers.has(id))) return;
+  room.formationSignup = {status,singers,revision:(previous?.revision || 0) + 1};
+  for (const player of room.players.values()) sendFormationSignup(room,player);
+}
+
+function formationSignupResult(conn,requestId,accepted,reason) {
+  conn?.sendJson({type:'party.formation.request.result',protocol:protocolVersion,requestId,accepted,
+    ...(typeof reason === 'string' && reason && {reason:reason.slice(0,64)})});
+}
+
+function finishFormationSignup(room, accepted, reason) {
+  const request = room.formationSignupRequest;
+  if (!request) return;
+  room.formationSignupRequest = null;
+  clearTimeout(request.timer);
+  if (room.players.get(request.playerId)?.conn === request.conn)
+    formationSignupResult(request.conn,request.requestId,accepted,reason);
+}
+
+function closeFormationSignup(room, reason) {
+  finishFormationSignup(room,false,reason);
+  if (room.formationSignup) updateFormationSignup(room,{status:'closed',playerIds:[]});
+}
+
+function handleFormationSignupRequest(conn, room, player, {requestId, revision}) {
+  if (!validPartyRequestId(requestId)) return;
+  const reject = reason => formationSignupResult(conn,requestId,false,reason);
+  if (!room.host || room.host.closed || roomHostHeartbeatExpired(room)) return reject('host_unavailable');
+  const signup = room.formationSignup;
+  if (room.quiz?.sealed || !signup || !formationSignupEligible(signup,player)) return reject('signup_closed');
+  if (room.formation) {
+    if (!room.formation.betweenRounds || room.formation.micOnly || room.formation.status !== 'forming')
+      return reject('lobby_busy');
+    conn.sendJson(formationSnapshot(room));
+    formationSignupResult(conn,requestId,true);
+    return;
+  }
+  if (signup.status !== 'available' || revision !== signup.revision) return reject('signup_closed');
+  if (room.formationSignupRequest) {
+    const request = room.formationSignupRequest;
+    if (request.conn !== conn || request.requestId !== requestId) reject('signup_busy');
+    return;
+  }
+  const request = {requestId,playerId:player.playerId,conn};
+  room.formationSignupRequest = request;
+  room.host.sendJson({type:'party.formation.request',protocol:protocolVersion,requestId,
+    playerId:player.playerId,revision});
+  request.timer = setTimeout(() => {
+    if (room.formationSignupRequest === request) finishFormationSignup(room,false,'host_timeout');
+  },6000);
+  request.timer.unref?.();
 }
 
 function formationSnapshot(room) {
@@ -2249,7 +2359,12 @@ async function handleClientMessage(conn, msg) {
     conn.sendJson({ type: 'error', protocol: protocolVersion, code: 'client.not_joined' });
     return;
   }
+  if (conn.closing || player.conn !== conn) return;
   player.lastSeenMs = Date.now();
+  if (msg.type === 'party.formation.request') {
+    handleFormationSignupRequest(conn,room,player,msg);
+    return;
+  }
   if (['party.formation.join','party.formation.team','party.formation.name','party.formation.remove','party.formation.option','party.formation.ready'].includes(msg.type)) {
     handleClientFormation(conn,room,player,msg);
     return;
@@ -2272,7 +2387,7 @@ async function handleClientMessage(conn, msg) {
         if (room.audience !== audience) return;
         if (audience.kind === 'cheer') sendCheerResult(room);
         else room.host?.sendJson({...audience.result(),protocol:protocolVersion});
-      }, 100);
+      }, hasReactionControls(audience.kind) ? 32 : 100);
       audience.batchTimer.unref?.();
     }
     return;
@@ -2330,7 +2445,7 @@ async function handleClientMessage(conn, msg) {
     const cancel=msg.type==='audio.calibration.cancel';
     const slot=cancel ? (player.calibrationSession?.requestId===msg.requestId ? player.calibrationSession.slot : 0) : player.slot;
     if(cancel && !slot) return; // Ignore obsolete cancellation, including after a room change.
-    if (!room.capabilities.includes('audioCalibrationV1') || slot < 1 ||
+    if (player.companionView !== 'full' || !room.capabilities.includes('audioCalibrationV1') || slot < 1 ||
         slot > room.maxPlayers || typeof msg.requestId !== 'string' ||
         !msg.requestId || msg.requestId.length > 64 ||
         (msg.type === 'audio.calibration.request' &&
@@ -2348,7 +2463,8 @@ async function handleClientMessage(conn, msg) {
   if (msg.type === 'audio.pcm' || msg.type === 'audio.calibration.pcm') {
     // Optional native PCM experiment. Never forward audio to unrelated rooms.
     const pcm = typeof msg.pcm === 'string' ? msg.pcm : '';
-    if (!room.capabilities.includes('rawPcmV1') || player.slot < 1 || player.slot > room.maxPlayers ||
+    if (player.companionView !== 'full' || !room.capabilities.includes('rawPcmV1') ||
+        player.slot < 1 || player.slot > room.maxPlayers ||
         pcm.length !== 1308 || !/^[A-Za-z0-9+/]+=$/.test(pcm)) {
       conn.sendJson({ type: 'error', protocol: protocolVersion, code: 'audio.invalid' });
       return;
@@ -2379,7 +2495,7 @@ async function handleClientMessage(conn, msg) {
   }
 
   if (['p2p.offer', 'p2p.ice', 'p2p.close', 'p2p.state'].includes(msg.type)) {
-    forwardP2pFromClient(room, player, msg);
+    if (player.companionView === 'full') forwardP2pFromClient(room, player, msg);
     return;
   }
 
@@ -2447,76 +2563,31 @@ async function handleClientMessage(conn, msg) {
   }
 
   if (msg.type === 'client.leave') {
-    conn.close();
+    if (managedCompanionRoles(room)) removePlayerFromRoom(room, player, 'left');
+    else conn.close();
     return;
   }
 
-  if (msg.type === 'player.requestController') {
-    const commandId = msg.commandId || null;
-    setPlayerRole(room, player, 'controller');
-    conn.sendJson({
-      type: 'ack',
-      protocol: protocolVersion,
-      commandId,
-      accepted: true,
-      reason: null,
-      gameStateSeq: room.gameState?.seq || 0
-    });
-    log('player.controller_requested', { roomId: room.roomId, playerId: player.playerId });
-    return;
-  }
-
-  if (msg.type === 'player.releaseController') {
-    const commandId = msg.commandId || null;
-    setPlayerRole(room, player, allPlayersAreControllers ? 'controller' : 'singer');
-    conn.sendJson({
-      type: 'ack',
-      protocol: protocolVersion,
-      commandId,
-      accepted: true,
-      reason: null,
-      gameStateSeq: room.gameState?.seq || 0
-    });
-    log('player.controller_released', { roomId: room.roomId, playerId: player.playerId });
-    return;
-  }
-
-  if (msg.type === 'player.setRole') {
-    const commandId = msg.commandId || null;
-    if (!allPlayersAreControllers && player.role !== 'controller') {
-      conn.sendJson({
-        type: 'ack',
-        protocol: protocolVersion,
-        commandId,
-        accepted: false,
-        reason: 'not_controller',
-        gameStateSeq: room.gameState?.seq || 0
-      });
-      return;
-    }
-    const target = room.players.get(String(msg.targetPlayerId || ''));
-    const role = allPlayersAreControllers ? 'controller' : String(msg.role || '');
-    if (!target || !['singer', 'controller'].includes(role)) {
-      conn.sendJson({
-        type: 'ack',
-        protocol: protocolVersion,
-        commandId,
-        accepted: false,
-        reason: 'bad_target',
-        gameStateSeq: room.gameState?.seq || 0
-      });
-      return;
-    }
-    setPlayerRole(room, target, role);
-    conn.sendJson({
-      type: 'ack',
-      protocol: protocolVersion,
-      commandId,
-      accepted: true,
-      reason: null,
-      gameStateSeq: room.gameState?.seq || 0
-    });
-    log('player.role_set', { roomId: room.roomId, playerId: target.playerId, role });
+  if (['player.requestController', 'player.releaseController', 'player.setRole'].includes(msg.type)) {
+    const target = msg.type === 'player.setRole' ? room.players.get(String(msg.targetPlayerId || '')) : player;
+    let reason = null;
+    if (managedCompanionRoles(room)) {
+      if (player.role !== 'controller') reason = 'not_controller';
+      else if (msg.type === 'player.releaseController') {
+        const next = [...room.players.values()].find(candidate => candidate !== player && isLivePlayer(candidate));
+        if (next) room.controllerPlayerId = next.playerId;
+        else reason = 'no_other_controller';
+      } else if (msg.type === 'player.setRole') {
+        if (isLivePlayer(target) && msg.role === 'controller') room.controllerPlayerId = target.playerId;
+        else reason = 'bad_target';
+      }
+      if (!reason) updateRoomGameState(room, {broadcast:true});
+    } else if (target) {
+      broadcastRoom(room, playerAssignedMessage(room, target));
+      updateRoomGameState(room);
+    } else reason = 'bad_target';
+    conn.sendJson({type:'ack', protocol:protocolVersion, commandId:msg.commandId || null,
+      accepted:!reason, reason, gameStateSeq:room.gameState?.seq || 0});
     return;
   }
 
@@ -2539,7 +2610,7 @@ async function handleClientMessage(conn, msg) {
 
   if (msg.type === 'room.setMaxPlayers') {
     const commandId = msg.commandId || null;
-    if (!allPlayersAreControllers && player.role !== 'controller') {
+    if (player.role !== 'controller') {
       conn.sendJson({
         type: 'ack',
         protocol: protocolVersion,
@@ -2580,7 +2651,7 @@ async function handleClientMessage(conn, msg) {
   if (msg.type === 'control.command') {
     const command = String(msg.command || '');
     const partyCommand = command.startsWith('party.');
-    if (!allPlayersAreControllers && player.role !== 'controller' && !partyCommand) {
+    if (player.role !== 'controller' && command !== 'song.list') {
       log('control.rejected', { roomId: room.roomId, playerId: player.playerId, command: msg.command, reason: 'not_controller' });
       conn.sendJson({
         type: 'ack',
@@ -2675,7 +2746,8 @@ async function handleClientMessage(conn, msg) {
 
   if (msg.type === 'player.requestSlot') {
     const requestedSlot = Number(msg.slot);
-    if (!Number.isInteger(requestedSlot) || requestedSlot < 0 || requestedSlot > room.maxPlayers) {
+    if ((requestedSlot > 0 && player.companionView !== 'full') ||
+        !Number.isInteger(requestedSlot) || requestedSlot < 0 || requestedSlot > room.maxPlayers) {
       conn.sendJson({ type: 'error', protocol: protocolVersion, code: 'player.bad_slot' });
       return;
     }
@@ -2705,7 +2777,8 @@ async function handleClientMessage(conn, msg) {
 
   if (msg.type === 'player.slotProfile.set') {
     const requestedSlot = Number(msg.slot);
-    if (!Number.isInteger(requestedSlot) || requestedSlot < 0 || requestedSlot > room.maxPlayers) {
+    if ((requestedSlot > 0 && player.companionView !== 'full') ||
+        !Number.isInteger(requestedSlot) || requestedSlot < 0 || requestedSlot > room.maxPlayers) {
       conn.sendJson({ type: 'error', protocol: protocolVersion, code: 'player.bad_slot' });
       return;
     }
@@ -2854,6 +2927,11 @@ async function handleClientMessage(conn, msg) {
       playerId: player.playerId,
       playerToken: undefined
     };
+    if (msg.type === 'control.command') {
+      forwarded.slot = player.slot;
+      forwarded.playerSlot = player.slot;
+      forwarded.role = player.role;
+    }
     if (msg.type === 'settings.update') {
       forwarded.slot = player.slot;
       forwarded.playerSlot = player.slot;
@@ -3079,6 +3157,7 @@ class WebSocketConnection {
         room.host = null;
         room.partySeats = null;
         room.partySeatClaims.clear();
+        closeFormationSignup(room, 'host_unavailable');
         room.hostDisconnectedAtMs = Date.now();
         room.lastSeenMs = Date.now();
         broadcastRoom(room, {
@@ -3110,7 +3189,9 @@ class WebSocketConnection {
       updateReactionEligibility(room, player, false);
       if (room.formation) broadcastFormation(room);
       room.partySeatClaims.delete(player.playerId);
-      room.hostedParty?.rosterChanged();
+      if (managedCompanionRoles(room) && room.controllerPlayerId === player.playerId) {
+        updateRoomGameState(room, {broadcast:true});
+      } else room.hostedParty?.rosterChanged();
       if (player.resumeTimer) clearTimeout(player.resumeTimer);
       player.resumeTimer = setTimeout(() => {
         room.players.delete(player.playerId);
@@ -3381,19 +3462,22 @@ const server = http.createServer((req, res) => {
   const entry = isRoomShortcut || catalogEntry || ['/', '/index.html'].includes(url.pathname);
   const roomCode = isRoomShortcut ? shortcutCode : entry ? sanitizeCode(url.searchParams.get('room')) : '';
   const shortcutRoom = roomCode ? roomsByCode.get(roomCode) : null;
+  const viewPolicy = shortcutRoom && roomViews(shortcutRoom);
   const requestedApp = resolveWebApp(url.searchParams.get('app'));
   const requestedView = url.searchParams.get('view') ??
     (catalogEntry ? 'catalog' : requestedApp.specified && requestedApp.ok ? (requestedApp.name === 'catalog' ? 'catalog' : 'full') : null);
-  const selectedView = requestedView ?? (shortcutRoom ? roomViews(shortcutRoom).default : 'full');
+  const selectedView = requestedView ?? viewPolicy?.default ?? 'full';
   if (entry && (!companionViewNames.includes(selectedView) ||
-                (shortcutRoom && !roomViews(shortcutRoom).enabled.includes(selectedView)))) {
+                (viewPolicy && !viewPolicy.enabled.includes(selectedView)))) {
     res.writeHead(companionViewNames.includes(selectedView) ? 403 : 400,
       {'content-type':'text/plain; charset=utf-8', 'cache-control':'no-store'});
     res.end('This companion view is unavailable. Open the room link shown in the game.');
     return;
   }
-  if (roomCode && (!isRoomShortcut || (selectedView === 'radio' && url.searchParams.get('view') !== 'radio'))) {
-    res.writeHead(302, {Location:'/' + roomCode + (requestedView || selectedView === 'radio' ? '?view=' + selectedView : ''),
+  const canonicalRadio = !requestedView && viewPolicy?.enabled.length === 1 && selectedView === 'radio';
+  const needsViewQuery = selectedView === 'radio' && !canonicalRadio;
+  if (roomCode && (!isRoomShortcut || (needsViewQuery && url.searchParams.get('view') !== 'radio'))) {
+    res.writeHead(302, {Location:'/' + roomCode + (requestedView || needsViewQuery ? '?view=' + selectedView : ''),
       'cache-control':'no-store'});
     res.end();
     return;
@@ -3419,7 +3503,7 @@ const server = http.createServer((req, res) => {
       'content-type': contentType(filePath),
       'cache-control': 'no-store'
     });
-    res.end(data);
+    res.end(entry && canonicalRadio ? data.toString('utf8').replace('<body>', '<body data-companion-view="radio">') : data);
   });
 });
 

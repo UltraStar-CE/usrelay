@@ -17,6 +17,7 @@
       })();
     </script>
     <link rel="stylesheet" href="/catalog/catalog.css">
+    <link rel="stylesheet" href="/party-formation.css">
     <link rel="stylesheet" href="/party-formation-settings.css">
     <link rel="manifest" href="/catalog/manifest.webmanifest">
     <meta name="theme-color" content="#111316">
@@ -59,6 +60,7 @@
 
       <section id="appScreen" class="app-screen hidden">
         <section id="partyAudience" aria-label="Audience participation" hidden></section>
+        <p id="hostRecoveryNotice" role="status" hidden></p>
         <section id="partyQuiz" hidden>
           <h1>Guess the song</h1>
           <form>
@@ -70,27 +72,42 @@
           <p role="status"></p>
         </section>
         <nav id="companionViews" aria-label="Companion views" hidden></nav>
+        <section id="partyFormationSignup" class="panel" aria-labelledby="partySignupTitle" hidden>
+          <h2 id="partySignupTitle">Next round signup</h2>
+          <p role="status"></p>
+          <button type="button">Join next round</button>
+        </section>
         <section id="partyFormation" class="panel" hidden>
-          <h2>Form teams</h2>
+          <h2>Join the Party</h2>
+          <p data-formation-join-help></p>
+          <button type="button" data-formation-join>Join as a singer</button>
           <p data-formation-role></p>
-          <ul data-formation-players></ul>
           <label>Team <select data-formation-team></select></label>
-          <label class="check-row"><input type="checkbox" data-formation-mic> Use this phone's mic</label>
-          <button type="button" data-formation-join>Join as player</button>
-          <button type="button" data-formation-observe>Watch as spectator</button>
-          <div data-formation-organizer hidden>
-            <button type="button" data-formation-ready>Ready</button>
+          <div data-formation-mic-choice hidden>
+            <label class="check-row"><input type="checkbox" data-formation-mic> Request this phone as your mic</label>
+            <small>The game assigns microphones before the round. Start your mic from the Mic tab when assigned.</small>
+          </div>
+          <form data-formation-create hidden>
+            <label>New team name <input maxlength="32" required></label>
+            <button type="submit" class="secondary">Create and join team</button>
+          </form>
+          <ul data-formation-players></ul>
+          <button type="button" class="secondary" data-formation-observe>Watch as spectator</button>
+          <details data-formation-organizer hidden>
+            <summary>Organizer settings</summary>
             <label>Team to edit <select></select></label>
             <label>Team name <input maxlength="32"></label>
-            <button type="button" data-formation-save>Save team name</button>
-          </div>
+            <button type="button" class="secondary" data-formation-save>Save team name</button>
+          </details>
+          <button type="button" data-formation-ready hidden>Confirm teams</button>
           <p role="status"></p>
         </section>
         <section id="partySeats" class="panel" hidden>
-          <h2>Join a game team</h2>
+          <h2>Join the Party</h2>
+          <p data-party-seat-help></p>
           <label>Team and singer <select></select></label>
-          <label hidden><input type="checkbox"> Use this phone's mic</label>
-          <button type="button" disabled>Join seat</button>
+          <button type="button" disabled>Join as a singer</button>
+          <label hidden><input type="checkbox"> Request this phone as your mic</label>
           <p role="status"></p>
         </section>
         <label class="check-row"><input type="checkbox" data-choir-opt-in> Show backing choir rehearsal cues</label>
@@ -165,12 +182,12 @@
           </section>
           <div class="panel-actions">
             <button id="clearFiltersButton" type="button" class="secondary-action">Clear</button>
-            <button id="changeRoomButton" type="button" class="icon-text secondary-action" title="Change room">
-              <span aria-hidden="true">&#8634;</span>
-              <span>Room</span>
-            </button>
             <span id="statusLabel" class="status-pill">Disconnected</span>
           </div>
+          <details>
+            <summary>Connection</summary>
+            <button id="changeRoomButton" type="button" class="secondary-action">Change room</button>
+          </details>
           <div id="progressWrap" class="progress-wrap hidden" aria-hidden="true">
             <span id="progressFill"></span>
             <strong id="progressText">0%</strong>

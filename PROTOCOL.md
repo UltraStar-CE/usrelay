@@ -21,10 +21,32 @@ continues to use `protocol: 1`; it is distinct from the contract version.
 4. Render actual game state/events. A connection or positive command ACK is not
    proof that a song is already playing or a direct microphone route is working.
 
-The current relay policy makes joined players controllers. Roles/ownership are
-assigned by the relay; never trust a client-supplied `role`, `slot` or `playerId`.
-The room code grants entry, so it should only be shared with intended guests.
-An HTTP adapter must authenticate as a room participant/controller; the public
+The game sets `companionViews:{enabled,default}` in `host.hello` or `host.views`.
+Current games can publish just the selected view. A companion may send
+`useDefaultView:true` when joining from a room-code form. With
+`followHostView:true`, an unavailable or revoked view gets `join.use_default`
+with `displayCode` and `view`. Open the base room URL and use the same
+reconnect credentials within the grace period. A move out of Full releases
+the phone microphone slot. Explicit links to allowed views continue to work
+with older games that offer several views.
+
+When the game advertises `managedCompanionRolesV1` in `host.hello.capabilities`,
+the relay confirms it in `room.created` and `room.resumed`, assigns one phone as
+controller and joins other phones as singers.
+The first connected phone becomes controller. The relay can promote a connected
+singer when the controller leaves, and retains the controller's identity during
+a game-directed view handoff. The controller can transfer control to another
+connected phone. Both roles can use their own microphones in Full, participate
+in Party, send song requests and wishes, and query `song.list`. Shared transport,
+playlist editing, capacity changes, and roster administration require the
+controller. A game without the capability keeps the shared-controller behavior.
+Managed games can include `partyActive` in `game.state`. The Full companion
+uses the game phase and assigned microphone slot to show participation tabs
+during Party. `client.leave` explicitly leaves a managed room.
+
+The relay assigns `role`, `slot`, and `playerId` to each connection. The room code
+grants entry, so share it with intended guests. An HTTP adapter must authenticate
+as a room participant or controller as required by its command. The public
 contract endpoint grants no command authority.
 
 When the host advertises `captureTimestampsV1`, `client.joined` also advertises
@@ -95,9 +117,13 @@ The optional draft uses `partyFormationV1`, advertised to the game in
 `party.formation.open`, a fresh `lobbyId`, a `requestId`, and independent
 `maxTeams`, `maxPlayersPerTeam` (up to 24 each) and `maxParticipants` (up
 to 576) caps. `maxParticipants` limits roster entries, independent of
-simultaneous microphone availability. Without an open draft, classic
+simultaneous microphone availability. The optional `minTeams:1` allows
+a single active team and participant. The default is two. Without an open draft, classic
 desktop seat claims use `party.seats` snapshots of up to 576 seats and
-continue to use the desktop's stable `seatId` for each claim.
+continue to use the desktop's stable `seatId` for each claim. Joining
+from the companion requests a game microphone. Once a claim is confirmed,
+the same claim can update phone microphone intent. A seat can include a
+`phoneMic` boolean to publish the current intent.
 
 The relay sends `party.formation.state` to the game and phones. It
 contains `lobbyId`, `revision`, `status`, `hostPlayerId`, the caps,
@@ -107,9 +133,12 @@ Clients include the current `lobbyId`, `revision`, and an opaque
 `requestId` with each action. `party.formation.join` chooses player or
 spectator and optionally asks to use that phone's mic.
 `party.formation.team` changes only the sender's own assignment or mic
-choice. The first player to join becomes organizer. Only the organizer
-can `party.formation.name` (add or rename a team) or
-`party.formation.ready`. The game can move organizer duties to a
+choice. The first player to join becomes organizer. With
+`formTeamsTogether:true` in the open request, an initial lobby starts
+with up to two named teams and joining assigns an available team.
+A singer can use `party.formation.name` with `join:true` and no
+`teamId` to create and join a new team in one action. Existing team
+renames and `party.formation.ready` require the organizer. The game can move organizer duties to a
 connected lobby member with `party.formation.transfer`, including an
 explicitly chosen spectator, without enrolling them as a singer.
 
@@ -120,6 +149,9 @@ organizer can edit one value with `party.formation.option` and its `key` and
 `value`. If an edit crosses a paired range, the relay adjusts the other
 endpoint to the nearest allowed compatible value or rejects the edit if none
 exists. Organizer transfer preserves the room's choices.
+The first organizer of a new self-service lobby can receive
+`offerPreferences:true` and restore values that are still supported
+using an initial `party.formation.option` action with a `values` map.
 
 Ready freezes edits and sends the game a draft `party.formation.ready`
 with `lobbyId`, `requestId`, `revision`, `hostPlayerId`, and
@@ -137,15 +169,31 @@ a separate formation with `betweenRounds:{organizer,teams:[{id,name,
 localCount,players:[{playerId,phoneMic}]}]}`. The relay seeds the lobby
 from those teams and checks phone members against the active room. Team
 IDs and names of existing teams stay fixed. When the game sets
-`betweenRounds.allowNewTeams` to true, the organizer can create teams with fresh
-IDs. Ready omits empty teams. Phone members can change their teams, choose
+`betweenRounds.allowNewTeams` to true, new teams get fresh IDs.
+Ready omits empty teams. Phone members can change their teams, choose
 spectator, or join the next round; the organizer can remove a
 disconnected member with `party.formation.remove` and `targetPlayerId`.
 The Ready draft flags `betweenRounds:true`, includes local-only singers
-in team counts, retires empty teams, and requires at least two active
-teams. Existing round results and retired teams' final standings are
+in team counts, retires empty teams, and checks the minimum active team
+count. Existing round results and retired teams' final standings are
 preserved by the game. The game closes the edit lobby before the next
-round begins.
+round begins. The game can set `betweenRounds.micOnly:true` for a
+pre-round edit of the committed roster. Only each singer's own microphone
+intent can change in this edit, with an organizer confirming the result.
+
+The game can advertise next-round signup with
+`party.formation.availability {status,playerIds}`. Status is `waiting`,
+`available`, or `closed`. The game lists the currently committed phone
+participants. The relay sends each phone the status, a revision and
+whether it is eligible to sign up. Eligible guests can send
+`party.formation.request` with that revision and a request ID when signup
+is available. The relay forwards the request with the authenticated
+`playerId`. Only the game opens the between-round editor. It returns
+`party.formation.request.result {playerId,requestId,accepted,reason?}`
+and the relay acknowledges the requesting phone. After the editor
+opens, the requesting guest sends the normal `party.formation.join`
+action. The existing roster is unchanged until the game accepts the
+confirmed draft.
 
 ### Private Party quizzes
 
@@ -204,11 +252,18 @@ Vote and challenge attempts receive a private `party.audience.ack`.
 The game receives cumulative `party.audience.result` counts for these rounds.
 For ordinary reactions, `burst` totals reaction deltas across all targets and
 `bursts` reports those deltas per target as `{target, reaction, count}` entries.
+Ordinary reactions accept short bursts of up to five taps per participant and
+refill one tap per 125 ms. The relay batches reaction and cheer visuals over
+32 ms when possible.
 The relay closes on its deadline or on a matching native close and
 sends `closed: true`; phone windows clear without revealing other ballots.
 Audience Choice and Rapid Tap are separate results. The game decides whether
 a challenge trigger reached the targeted lyric phrase in time. Host loss
-closes the active window rather than replaying it on takeover.
+closes scored vote, tap and challenge windows. Reaction and cheer controls
+stay visible but suspended. An authenticated host resumes the same unexpired
+window after replaying the matching singing or paused song sequence. The
+original deadline and per-player limits still apply. The relay does not replay
+taps from the disconnected interval.
 
 Relays advertising `partyCheerV1` on room creation and resumption also support
 the `cheer` kind. A cheer window may last up to 24 hours, and the game closes

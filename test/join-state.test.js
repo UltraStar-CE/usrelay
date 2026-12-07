@@ -11,6 +11,7 @@ test('joining or resuming consumes the current game snapshot before rendering',a
     cancelRelayRecovery:noop,renderHostRecoveryNotice:noop,requestSongState:noop,
     applyOwnProfileFromMessage:noop,rememberLastMicSlot:noop,setRoomScreenVisible:noop,renderCompanionViews:noop,
     updateIdentity:noop,updateGameStateView:()=>assert.equal(state.gameState,'main_menu'),
+    renderSongSelectState:noop,
     saveSession:noop,startClientHeartbeat:noop,send:message=>sent.push(message),ensureCachedAvatarOnServer:noop,
     sendClockPing:noop,persistSettings:noop,startP2p:noop,logLine:noop,
     window:{setTimeout:noop,location:{replace:url=>redirected.push(url)}}});
@@ -45,4 +46,91 @@ test('join cannot synchronize last-room cached numeric song IDs before native va
   assert.doesNotMatch(join,/hydrateCachedCatalog/);
   assert.match(join,/ensureCatalogRequested\('client-joined'\)/);
   assert.doesNotMatch(app,/syncPersistentLikesToBridge\(`cache-/);
+});
+
+function companionNavigation(state) {
+  const preference = {}, visibility = new Map(), selections = new Map(), remembered = [];
+  const leaveRoomButton = {}, changeRoomButton = {};
+  const tabs = ['mic','songs','party','control','settings'];
+  const buttons = tabs.map(tab => ({dataset:{tab},classList:{toggle(name,value) {
+    if (name === 'hidden') visibility.set(tab,!value);
+  }}}));
+  const noop = () => {};
+  const context = vm.createContext({state,leaveRoomButton,changeRoomButton,
+    $:id => id === 'adminControlsPreference' ? preference :
+      {classList:{toggle:(_name,value) => selections.set(id,!value)}},
+    document:{querySelectorAll:() => buttons,body:{classList:{toggle:noop}}},
+    ensureCatalogRequested:noop,renderSongSelectState:noop,renderPartyState:noop,
+    window:{scrollY:0,scrollTo:noop}, localStorage:{setItem:(_key,value) => remembered.push(value)},tabKey:'tab'});
+  const start = app.indexOf('function canShowAdmin(');
+  vm.runInContext(app.slice(start,app.indexOf('function applyRoomRole(',start)),context);
+  const tabStart = app.indexOf('const tabScrollPositions');
+  vm.runInContext(app.slice(tabStart,app.indexOf('function clientNowUs(',tabStart)),context);
+  return {context,preference,visibility,selections,remembered,leaveRoomButton,changeRoomButton};
+}
+
+test('a guest cannot show Admin even with the preference stored on the phone', () => {
+  const state = {role:'singer',settings:{showAdminControls:true}};
+  const {context,preference,visibility,selections} = companionNavigation(state);
+  context.renderCompanionNavigation();
+  context.setTab('control');
+  assert.equal(preference.hidden,true);
+  assert.equal(visibility.get('control'),false);
+  assert.equal(selections.get('settingsPanel'),true);
+  state.role = 'controller';
+  context.renderCompanionNavigation();
+  assert.equal(preference.hidden,false);
+  assert.equal(visibility.get('control'),true);
+});
+
+test('managed Party falls back to participation when the current tab leaves the stage', () => {
+  const state = {managedCompanionRoles:true,role:'singer',slot:0,settings:{showAdminControls:true}};
+  const {context,visibility,selections,remembered,leaveRoomButton,changeRoomButton} = companionNavigation(state);
+  context.renderCompanionNavigation();
+  context.setTab('songs');
+  assert.ok(visibility.get('songs'));
+  state.partyActive = true;
+  state.gameState = 'party_lobby';
+  context.renderCompanionNavigation();
+  assert.deepEqual([...visibility].filter(([,visible]) => visible).map(([name]) => name),['party','settings']);
+  assert.equal(selections.get('partyPanel'),true);
+  assert.equal(selections.get('songsPanel'),false);
+  assert.deepEqual(remembered,['songs']);
+  assert.equal(leaveRoomButton.hidden,false);
+  assert.equal(changeRoomButton.hidden,true);
+
+  state.slot = 3;
+  state.gameState = 'singing';
+  context.renderCompanionNavigation();
+  assert.ok(visibility.get('mic'));
+  context.setTab('mic');
+  state.slot = 0;
+  context.renderCompanionNavigation();
+  assert.equal(selections.get('partyPanel'),true);
+  assert.equal(selections.get('micPanel'),false);
+
+  state.role = 'controller';
+  context.renderCompanionNavigation();
+  assert.equal(visibility.get('songs'),false);
+  assert.ok(visibility.get('control'));
+  context.setTab('control');
+  state.gameState = 'party_quiz';
+  context.renderCompanionNavigation();
+  assert.equal(visibility.get('control'),false);
+  assert.equal(selections.get('partyPanel'),true);
+  state.gameState = 'song_select';
+  context.renderCompanionNavigation();
+  assert.ok(visibility.get('songs'));
+});
+
+test('leaving a managed room clears the room link before a reload', () => {
+  const calls = [];
+  const context = vm.createContext({
+    sendRelay:message => calls.push(message.type),leaveClosedRoom:() => calls.push('clear room'),
+    history:{replaceState:(_state,_title,path) => calls.push(path)}
+  });
+  const start = app.indexOf('function leaveJoinedRoom(');
+  vm.runInContext(app.slice(start,app.indexOf('function showJoinScreenForRoomChange(',start)),context);
+  context.leaveJoinedRoom();
+  assert.deepEqual(calls,['client.leave','clear room','/']);
 });
