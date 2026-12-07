@@ -1,0 +1,124 @@
+#partyFormation .formation-option-section {
+  min-width: 0;
+  border-block-start: 1px solid currentColor;
+  border-color: color-mix(in srgb, currentColor 18%, transparent);
+  padding-block-start: .45rem;
+}
+
+#partyFormation .formation-option-section :is(h3, summary) {
+  margin: 0;
+  font-size: .95rem;
+  font-weight: 650;
+}
+
+#partyFormation .formation-option-section summary {
+  cursor: pointer;
+  min-block-size: 2rem;
+  align-content: center;
+}
+
+#partyFormation .formation-option-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 8.5rem), 1fr));
+  gap: .3rem .65rem;
+  margin-block: .35rem;
+}
+
+#partyFormation .formation-option-grid > * {
+  min-width: 0;
+}
+
+#partyFormation .formation-option-grid .formation-switch {
+  display: flex;
+  align-items: center;
+  min-block-size: 2.75rem;
+  gap: .45rem;
+  cursor: pointer;
+}
+
+#partyFormation .formation-switch input {
+  flex: none;
+  inline-size: 1.15rem;
+  block-size: 1.15rem;
+  margin: 0;
+}
+
+#partyFormation .formation-slider > span {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  column-gap: .35rem;
+}
+
+#partyFormation .formation-slider > span > :last-child {
+  font-variant-numeric: tabular-nums;
+  font-weight: 650;
+}
+
+#partyFormation .formation-slider input {
+  width: 100%;
+  min-width: 0;
+  min-block-size: 2.25rem;
+  margin: 0;
+}
+
+#partyFormation .formation-option-grid > :is(.formation-choices, .formation-option-select) {
+  grid-column: 1 / -1;
+}
+
+#partyFormation .formation-choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .25rem;
+  border: 0;
+  padding: 0;
+  margin: 0 0 .25rem;
+}
+
+#partyFormation .formation-choices legend {
+  margin-block-end: .2rem;
+}
+
+#partyFormation .formation-choices label {
+  position: relative;
+  display: flex;
+}
+
+#partyFormation .formation-choices input {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  min-block-size: 0;
+  opacity: 0;
+}
+
+#partyFormation .formation-choices span {
+  display: grid;
+  align-content: center;
+  min-block-size: 2.5rem;
+  padding-inline: .55rem;
+  border: 1px solid color-mix(in srgb, currentColor 30%, transparent);
+  border-radius: .4rem;
+  cursor: pointer;
+}
+
+#partyFormation .formation-choices input:checked + span {
+  background: color-mix(in srgb, currentColor 14%, transparent);
+  border-color: currentColor;
+}
+
+#partyFormation .formation-choices input:focus-visible + span {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+
+#partyFormation .formation-choices input:disabled + span {
+  opacity: .6;
+  cursor: default;
+}
+
+#partyFormation .formation-switch input,
+#partyFormation .formation-choices input,
+#partyFormation .formation-slider input {
+  padding: 0;
+}

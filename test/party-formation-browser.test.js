@@ -19,7 +19,7 @@ class Element {
 }
 
 test('saved organizer preferences require an explicit action by the current organizer', () => {
-  const stored = new Map([['usce.party.organizerPreferences.v1', JSON.stringify({choir:2, cues:3})]]);
+  const stored = new Map([['usce.party.organizerPreferences.v1', JSON.stringify({choir:2, cues:3, team_highscores:0})]]);
   const document = {
     createElement: () => new Element(document),
     defaultView: {
@@ -42,10 +42,11 @@ test('saved organizer preferences require an explicit action by the current orga
     send: message => { sent.push(message); return false; }, canUseMic:true});
   const view = {
     type:'party.formation.state', status:'forming', lobbyId:'lobby', revision:1,
-    participants:[], teams:[], roundDefaults:{choir:0, cues:0},
+    participants:[], teams:[], roundDefaults:{choir:0, cues:0, team_highscores:1},
     roundSchema:{label:'Settings', options:[
       {key:'choir', label:'Choir', values:[{value:0,label:'Off'}, {value:1,label:'Rehearsal'}]},
       {key:'cues', label:'Cues', values:[{value:0,label:'All'}, {value:3,label:'None'}]},
+      {key:'team_highscores', label:'Save team highscores', values:[{value:0,label:'Yes'}, {value:1,label:'Ask'}]},
     ]},
   };
   const settings = organizer.querySelector('[data-formation-ready]').previous;
@@ -57,6 +58,7 @@ test('saved organizer preferences require an explicit action by the current orga
   assert.deepEqual(sent,[]);
   ui.handle({...view, hostPlayerId:'local'});
   assert.equal(apply.disabled,false);
+  assert.equal(settings.children[1].children.length, 1, 'Hide the retired setting even with an older game');
   assert.deepEqual(sent,[], 'taking over a lobby must keep its existing settings');
   apply.handlers.click();
   assert.equal(sent.length,1);
