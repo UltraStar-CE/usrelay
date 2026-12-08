@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import {readFileSync} from 'node:fs';
 import {loadSongs} from '../public/song-query.js';
+import {partyActiveFromState} from '../public/companion-views.js';
 const source=readFileSync(new URL('../public/catalog/catalog.js',import.meta.url),'utf8');
 function harness(request){
  const state={ws:{readyState:1},playerId:'p',roomId:'a',catalogInFlight:false,songSelect:{playlists:[{index:4,name:'Saved'}],curPlaylist:4}};
@@ -56,6 +57,7 @@ test('catalog retries an authenticated room without discarding its current brows
     partyFormation:{reset:noop,clearLobby:noop,handle:noop}, apiRequests:{disconnect:noop},
     ui:{joinScreen:{classList:{add:noop}},appScreen:{classList:{remove:noop}}},
     saveSession:noop, send:noop, render:noop, updateStatus:noop, renderCompanionViews:noop,
+    partyActiveFromState, renderPartyHome:noop,
     stopPreview:noop, requestCatalog:noop,
     connectAndJoin:(...args) => calls.push(args),
     window:{setInterval:noop,clearInterval:noop,setTimeout:fn => {
@@ -79,8 +81,10 @@ test('catalog retries an authenticated room without discarding its current brows
 
 test('catalog stops a preview and pending library request on entry to Party, then restores browsing', async () => {
   const calls = [];
-  const state = {catalogInFlight:true, requestId:'old'};
+  const state = {catalogInFlight:true, requestId:'old', partyActive:false, name:'Singer'};
+  const home = [];
   const context = vm.createContext({state,
+    partyActiveFromState, renderPartyHome:(active,name) => home.push([active,name]),
     ui:{appScreen:{classList:{toggle:(name,value) => calls.push([name,value])}}},
     partyFormation:{setPartyActive:active => calls.push(['formation',active])},
     apiRequests:{disconnect:() => calls.push('cancel catalog')},
@@ -89,7 +93,7 @@ test('catalog stops a preview and pending library request on entry to Party, the
   });
   const start = source.indexOf('function updatePartyView(');
   vm.runInContext(source.slice(start,source.indexOf('async function handleMessage(',start)),context);
-  context.updatePartyView({partyActive:true});
+  context.updatePartyView({state:'party_options'});
   assert.equal(state.catalogInFlight,false);
   assert.equal(state.requestId,'');
   context.updatePartyView({partyActive:true});
@@ -98,4 +102,5 @@ test('catalog stops a preview and pending library request on entry to Party, the
     ['native-party',true], ['formation',true], 'close preview', 'cancel catalog',
     ['native-party',false], ['formation',false], 'load catalog',
   ]);
+  assert.deepEqual(home,[[true,'Singer'],[true,'Singer'],[false,'Singer']]);
 });

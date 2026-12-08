@@ -59,6 +59,10 @@
       </section>
 
       <section id="appScreen" class="app-screen hidden">
+        <header id="partyHome" hidden>
+          <h1>Party</h1>
+          <p data-party-name></p>
+        </header>
         <section id="partyAudience" aria-label="Audience participation" hidden></section>
         <p id="hostRecoveryNotice" role="status" hidden></p>
         <section id="partyQuiz" hidden>
@@ -111,7 +115,7 @@
           <label hidden><input type="checkbox"> Request this phone as your mic</label>
           <p role="status"></p>
         </section>
-        <label class="check-row"><input type="checkbox" data-choir-opt-in> Show backing choir rehearsal cues</label>
+        <label class="check-row party-choir-option" hidden><input type="checkbox" data-choir-opt-in> Show backing choir rehearsal cues</label>
         <p id="partyChoirCue" class="panel" role="status" aria-live="polite" hidden></p>
         <header class="topbar" data-song-catalog>
           <div>

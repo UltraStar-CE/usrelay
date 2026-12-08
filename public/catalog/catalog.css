@@ -1064,7 +1064,7 @@ body.preview-active .catalog-shell {
   }
 }
 
-#appScreen.quiz-visible > :not(#partyQuiz) { display: none; }
+#appScreen.quiz-visible > :not(#partyQuiz, #partyHome) { display: none; }
 #appScreen.native-party > :is([data-song-catalog], #companionViews),
 #nativePartyStatus { display: none; }
 #appScreen.native-party > #nativePartyStatus { display: block; }

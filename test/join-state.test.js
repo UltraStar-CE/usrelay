@@ -48,7 +48,7 @@ test('join cannot synchronize last-room cached numeric song IDs before native va
   assert.doesNotMatch(app,/syncPersistentLikesToBridge\(`cache-/);
 });
 
-function companionNavigation(state) {
+function companionNavigation(state, radioView = false) {
   const preference = {}, visibility = new Map(), selections = new Map(), remembered = [];
   const leaveRoomButton = {}, changeRoomButton = {};
   const tabs = ['mic','songs','party','control','settings'];
@@ -56,14 +56,17 @@ function companionNavigation(state) {
     if (name === 'hidden') visibility.set(tab,!value);
   }}}));
   const noop = () => {};
+  const home = [], radioMoves = [];
+  const radioPanel = {before:() => radioMoves.push('party'), prepend:() => radioMoves.push('radio')};
   const classes = new Set();
   const appScreen = {classList:{contains:name => classes.has(name), toggle(name,value) {
     if (value) classes.add(name);
     else classes.delete(name);
   }}};
   const context = vm.createContext({state,leaveRoomButton,changeRoomButton,
-    appScreen,radioView:false,closePlaylistOverlay:noop,stopPhonePreview:noop,stopDeviceMusic:noop,
-    $:id => id === 'adminControlsPreference' ? preference :
+    appScreen,radioView,closePlaylistOverlay:noop,stopPhonePreview:noop,stopDeviceMusic:noop,
+    renderPartyHome:(active,name) => home.push([active,name]),
+    $:id => ({adminControlsPreference:preference,radioPanel})[id] ??
       {classList:{toggle:(_name,value) => selections.set(id,!value)}},
     document:{querySelectorAll:() => buttons,body:{classList:{toggle:noop}}},
     ensureCatalogRequested:noop,renderSongSelectState:noop,renderPartyState:noop,
@@ -72,7 +75,7 @@ function companionNavigation(state) {
   vm.runInContext(app.slice(start,app.indexOf('function applyRoomRole(',start)),context);
   const tabStart = app.indexOf('const tabScrollPositions');
   vm.runInContext(app.slice(tabStart,app.indexOf('function clientNowUs(',tabStart)),context);
-  return {context,preference,visibility,selections,remembered,leaveRoomButton,changeRoomButton};
+  return {context,preference,visibility,selections,remembered,leaveRoomButton,changeRoomButton,home,radioMoves};
 }
 
 test('a guest cannot show Admin even with the preference stored on the phone', () => {
@@ -135,6 +138,23 @@ test('managed Party falls back to participation when the current tab leaves the 
   assert.ok(visibility.get('control'));
   assert.equal(selections.get('songsPanel'),true);
   assert.deepEqual(remembered,['songs']);
+});
+
+test('a Radio phone enters Party even when it came from another tab', () => {
+  const state = {name:'Singer', role:'controller', slot:3, settings:{showAdminControls:true}};
+  const {context,visibility,selections,home,radioMoves} = companionNavigation(state, true);
+  context.setTab('settings');
+  state.partyActive = true;
+  context.renderCompanionNavigation();
+  assert.equal(selections.get('partyPanel'),true);
+  assert.equal(visibility.get('mic'),false);
+  assert.equal(visibility.get('control'),false);
+  assert.deepEqual(home.at(-1),[true,'Singer']);
+  assert.deepEqual(radioMoves,['party']);
+  state.partyActive = false;
+  context.renderCompanionNavigation();
+  assert.deepEqual(home.at(-1),[false,'Singer']);
+  assert.deepEqual(radioMoves,['party','radio']);
 });
 
 test('leaving a managed room clears the room link before a reload', () => {

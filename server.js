@@ -2086,7 +2086,7 @@ function validPartyRequestId(requestId) {
 }
 
 function formationSignupEligible(signup, player) {
-  return player.role !== 'spectator' && player.companionView !== 'radio' && !signup.singers.has(player.playerId);
+  return player.role !== 'spectator' && !signup.singers.has(player.playerId);
 }
 
 function sendFormationSignup(room, player) {

@@ -165,7 +165,7 @@ function roundSettingControl(document, field, value, enabled, update) {
   return label;
 }
 
-export function createPartyFormation({panel, identity, send, canUseMic, canJoin = true}) {
+export function createPartyFormation({panel, identity, send, canUseMic}) {
   const title = panel.querySelector('h2');
   const role = panel.querySelector('[data-formation-role]');
   const players = panel.querySelector('[data-formation-players]');
@@ -309,7 +309,7 @@ export function createPartyFormation({panel, identity, send, canUseMic, canJoin 
   function paint() {
     if (signupPanel) {
       const currentSignup = signup?.status === 'waiting' || signup?.status === 'available';
-      signupPanel.hidden = Boolean(view) || !canJoin || !(partyActive || currentSignup) ||
+      signupPanel.hidden = Boolean(view) || !(partyActive || currentSignup) ||
         (currentSignup && !signup.eligible);
       signupButton.disabled = Boolean(signupRequest);
       signupButton.hidden = false;
@@ -345,14 +345,13 @@ export function createPartyFormation({panel, identity, send, canUseMic, canJoin 
       : view.formTeamsTogether && !view.betweenRounds ? view.teams[0]?.id || '' : '';
     choice.value = mine?.teamId || '';
     mic.checked = Boolean(mine?.phoneMic);
-    join.hidden = view.status === 'ready' || view.micOnly || !canJoin || Boolean(mine && !mine.spectator);
+    join.hidden = view.status === 'ready' || view.micOnly || Boolean(mine && !mine.spectator);
     join.disabled = !enabled;
     join.textContent = view.betweenRounds ? 'Join next round' : 'Join as a singer';
     joinHelp.hidden = join.hidden;
-    joinHelp.textContent = view.formTeamsTogether
-      ? 'Join a team to sing with a game microphone. You can change teams or use your phone as a mic after joining.'
-      : 'Join to choose a team and sing with a game microphone. You can use your phone as a mic after joining.';
-    if (view.betweenRounds) joinHelp.textContent = 'Join a team for the next round. You can sing with a game microphone.';
+    joinHelp.textContent = view.betweenRounds ? 'Join a team for the next round. You can sing with a game microphone.'
+      : 'Join to choose a team and sing with a game microphone.';
+    if (!view.betweenRounds && canUseMic) joinHelp.textContent += ' You can use your phone as a mic after joining.';
     observe.hidden = view.status === 'ready' || view.micOnly || Boolean(mine?.spectator);
     observe.disabled = !enabled;
     observe.textContent = mine ? 'Switch to spectator' : 'Watch as spectator';

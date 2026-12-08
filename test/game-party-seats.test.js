@@ -308,10 +308,10 @@ test('backing choir cues reach only the designated participant in the same room'
   assert.equal(singing.messages.some(message => message.type === 'party.cue'), false);
 });
 
-test('guessing seals song metadata and media and routes locks only to the current participant', {timeout:10000}, async t => {
+test('a Catalog participant without a phone mic guesses privately while metadata and media stay sealed', {timeout:10000}, async t => {
   const {open, createRoom, phone, port} = await startRelay(t);
   const {host, room} = await createRoom();
-  const {client: player, identity} = await phone(room, 'Participant', 1);
+  const {client: player, identity} = await phone(room, 'Participant', 0, 'catalog');
   assert.equal(room.partyQuizV1, true);
   const {client: other, identity: spectator} = await phone(room, 'Spectator');
   const {host: unrelatedHost, room: unrelatedRoom} = await createRoom();
@@ -348,7 +348,7 @@ test('guessing seals song metadata and media and routes locks only to the curren
   assert.deepEqual((await player.read('party.quiz.result')).lockedFields,['title']);
   const resumed = await open('client');
   resumed.send({type:'client.join',displayCode:room.displayCode,name:identity.name,
-    playerId:identity.playerId,playerToken:identity.playerToken});
+    playerId:identity.playerId,playerToken:identity.playerToken,companionView:'catalog'});
   assert.deepEqual((await resumed.read('party.quiz.state')).lockedFields,['title']);
   assert.equal(JSON.stringify(resumed.messages).includes(secret),false);
   assert.equal(other.messages.some(msg => msg.requestId === 'guess'),false);
@@ -560,7 +560,7 @@ test('phone-led formation sends a one-team draft and late singers join the next 
     host.send({type:'party.formation.availability',status:'waiting',playerIds:[alice.identity.playerId]});
     const availability = (peer,status) => peer.read('party.formation.availability',message => message.status === status);
     assert.equal((await availability(alice.client,'waiting')).eligible,false);
-    const bob = await phone(room,'Bob',0,'catalog');
+    const bob = await phone(room,'Bob',0,'radio');
     const waiting = await availability(bob.client,'waiting');
     assert.equal(waiting.eligible,true,'reconnected or late clients receive current availability');
     const request = (peer,requestId,revision,fields = {}) => peer.send({type:'party.formation.request',
@@ -586,7 +586,10 @@ test('phone-led formation sends a one-team draft and late singers join the next 
     assert.equal((await result(bob.client,'join-next')).accepted,true);
     act(bob.client,next,'join');
     const updated = await state(alice.client,'next',next.revision);
-    assert.equal(updated.participants.find(player => player.playerId === bob.identity.playerId).teamId,draft.teams[0].id);
+    const joined = updated.participants.find(player => player.playerId === bob.identity.playerId);
+    assert.equal(joined.teamId,draft.teams[0].id);
+    assert.equal(joined.spectator,false);
+    assert.equal(joined.phoneMic,false);
     act(alice.client,updated,'ready');
     const nextDraft = await host.read('party.formation.ready', message => message.lobbyId === 'next');
     assert.deepEqual(nextDraft.teams.map(team => [team.id,team.players.map(player => player.name)]),

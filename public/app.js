@@ -7,7 +7,7 @@ import {createPartyAudience} from './party-audience.js';
 import {createPartyQuiz} from './party-quiz.js';
 import {createPartyFormation} from './party-formation.js';
 import {createRadioDisplay} from './radio-display.js';
-import {followCompanionView, renderCompanionViews} from './companion-views.js';
+import {followCompanionView, partyActiveFromState, renderCompanionViews, renderPartyHome} from './companion-views.js';
 import {audioTimingView} from './audio-timing.js';
 import {DigitalCalibration} from './digital-calibration.js';
 import {loadSongs} from './song-query.js';
@@ -1123,13 +1123,13 @@ function canShowAdmin() {
 }
 
 function activePartyCompanion() {
-  return state.partyActive === true && !radioView;
+  return state.partyActive === true;
 }
 
 function companionTabVisible(name) {
   if (name === 'control') return canShowAdmin();
   if (!activePartyCompanion()) return true;
-  if (name === 'mic') return Number(state.slot) > 0 || Boolean(state.audioContext);
+  if (name === 'mic') return !radioView && (Number(state.slot) > 0 || Boolean(state.audioContext));
   if (name === 'songs') return false;
   return true;
 }
@@ -1139,6 +1139,7 @@ function renderCompanionNavigation() {
   const party = state.partyActive === true;
   const changed = appScreen.classList.contains('native-party') !== party;
   appScreen.classList.toggle('native-party', party);
+  renderPartyHome(party, state.name);
   if (changed && radioView) {
     const radioPanel = $('radioPanel');
     const audience = $('partyAudience');
@@ -1164,12 +1165,10 @@ function renderCompanionNavigation() {
       state.songCatalogRequestedForRoom = '';
       apiRequests.disconnect();
     }
-    if (!radioView) {
-      nonPartyTab = activeTabName;
-      setTab('party', {remember:false});
-    }
-  } else if (changed && !radioView) {
-    setTab(nonPartyTab || 'mic', {remember:false});
+    nonPartyTab = activeTabName;
+    setTab('party', {remember:false});
+  } else if (changed) {
+    if (!radioView) setTab(nonPartyTab || 'mic', {remember:false});
     nonPartyTab = null;
     ensureCatalogRequested('party-ended');
   } else if (activeTabName && !companionTabVisible(activeTabName)) {
@@ -5421,8 +5420,8 @@ if (radioView) {
 const songWishes = createSongWishes({send:sendRelay, identity:()=>state, document});
 
 const performanceRequests = createPerformanceRequests({document,storage:localStorage,state:()=>state,send:sendRelay,control:sendControl,confirm:window.confirm.bind(window)});
-state.partySeats = radioView ? null : createPartySeats({
-  panel:document.getElementById('partySeats'), identity:()=>state, send:sendRelay
+state.partySeats = createPartySeats({
+  panel:document.getElementById('partySeats'), identity:()=>state, send:sendRelay, canUseMic:!radioView
 });
 state.partyAudience = createPartyAudience({panel:document.getElementById('partyAudience'), send:sendRelay});
 state.partyQuiz = createPartyQuiz({panel:document.getElementById('partyQuiz'), send:sendRelay,
@@ -5438,7 +5437,7 @@ state.partyQuiz = createPartyQuiz({panel:document.getElementById('partyQuiz'), s
   },
   onUnseal:() => ensureCatalogRequested('quiz-ended')});
 state.partyFormation = createPartyFormation({panel:document.getElementById('partyFormation'),
-  identity:()=>state, send:sendRelay, canJoin:!radioView, canUseMic:!radioView});
+  identity:()=>state, send:sendRelay, canUseMic:!radioView});
 
 async function handleMessage(message) {
   if (state.partyAudience?.handle(message)) return;
@@ -5707,7 +5706,7 @@ async function handleMessage(message) {
       state.songSeq = nextSongSeq;
     }
     state.gameState = incomingGameState;
-    if (typeof message.partyActive === 'boolean') state.partyActive = message.partyActive;
+    state.partyActive = partyActiveFromState(message, state.partyActive);
     if (previousGameState !== state.gameState) renderSongSelectState();
     state.maxPlayers = Number(message.maxPlayers || state.maxPlayers || 6);
     if(Array.isArray(message.inputs)) state.inputSlots=message.inputs;
