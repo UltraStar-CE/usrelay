@@ -44,9 +44,9 @@ async function startRelay(t, env = {}) {
     };
   }
 
-  async function createRoom() {
+  async function createRoom(hello = {}) {
     const host = await open('host');
-    host.send({type:'host.hello', maxPlayers:4, capabilities:['rawPcmV1']});
+    host.send({type:'host.hello', maxPlayers:4, capabilities:['rawPcmV1'], ...hello});
     return {host, room:await host.read('room.created')};
   }
   async function phone(room, name, preferredSlot = 0, companionView = 'full') {
@@ -56,6 +56,55 @@ async function startRelay(t, env = {}) {
   }
   return {open, createRoom, phone, port};
 }
+
+test('wide phone mic slots negotiate at handshake and keep the assigned lane during PCM and calibration',
+  {timeout:10000}, async t => {
+    const {open, createRoom, phone} = await startRelay(t);
+    const legacy = await createRoom({maxPlayers:24});
+    assert.equal(legacy.room.maxPhoneMicSlots, 12);
+    const legacySinger = await phone(legacy.room, 'Legacy singer', 24);
+    assert.equal(legacySinger.identity.maxPlayers, 12);
+    assert.ok(legacySinger.identity.slot <= 12);
+
+    const capabilities = ['rawPcmV1', 'audioCalibrationV1', 'wideMicSlotsV1'];
+    const {host, room} = await createRoom({maxPlayers:24, capabilities});
+    assert.equal(room.maxPhoneMicSlots, 24);
+    const {client, identity} = await phone(room, 'Phone singer');
+    assert.equal(identity.maxPhoneMicSlots, 24);
+    const inputs = Array.from({length:12}, (_, index) => ({slot:index + 1, local:true}));
+    host.send({type:'input.state', inputs});
+    await client.read('game.state', message => message.inputs?.length === 12);
+
+    const packet = Buffer.alloc(980);
+    packet.write('UAP1');
+    packet.writeUInt32LE(48000, 8);
+    packet.writeUInt32LE(480, 12);
+    let fromSlot = identity.slot;
+    for (const slot of [13, 24]) {
+      const requestId = 'wide-' + slot;
+      host.send({type:'party.mic.assign', requestId, assignments:[{playerId:identity.playerId, fromSlot, slot}]});
+      assert.equal((await host.read('party.mic.ack', message => message.requestId === requestId)).accepted, true);
+      await client.read('player.assigned', message => message.playerId === identity.playerId && message.slot === slot);
+      client.send({type:'audio.pcm', slot:fromSlot, pcm:packet.toString('base64')});
+      await host.read('audio.pcm', message => message.playerId === identity.playerId && message.slot === slot);
+      fromSlot = slot;
+    }
+
+    host.send({type:'input.state', inputs:[...inputs, {slot:24, local:false}]});
+    await client.read('game.state', message => message.inputs?.some(input => input.slot === 24 && !input.local));
+    client.send({type:'audio.calibration.request', requestId:'cal-wide', clockUncertaintyMs:5});
+    const calibration = await host.read('audio.calibration.request');
+    assert.equal(calibration.slot, 24);
+    assert.equal(calibration.playerId, identity.playerId);
+    host.socket.close();
+    await client.read('host.disconnected');
+    const resumed = await open('host');
+    resumed.send({type:'host.hello', roomId:room.roomId, hostToken:room.hostToken, maxPlayers:24, capabilities});
+    assert.equal((await resumed.read('room.resumed')).maxPhoneMicSlots, 24);
+    assert.equal((await client.read('host.resumed')).maxPhoneMicSlots, 24);
+    const snapshot = await resumed.read('remote.players.snapshot');
+    assert.equal(snapshot.players.find(player => player.playerId === identity.playerId).slot, 24);
+  });
 
 test('a mixed-view draft supports optional mics, a late spectator, and desktop organizer transfer',{timeout:10000},async t=>{
   const {open,createRoom,phone} = await startRelay(t);

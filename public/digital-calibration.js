@@ -35,7 +35,7 @@ export class DigitalCalibration {
       }
     }
     const inputReady=context.supported && context.running && context.input &&
-      context.slot>=1 && context.slot<=12;
+      context.slot>=1 && context.slot<=(context.maxPhoneMicSlots ?? 12);
     const clockReady=context.clock?.synced &&
       Number.isFinite(context.clock.offsetUs) && Number.isFinite(context.clock.rttUs) &&
       context.clock.rttUs>=0 && context.clock.rttUs<=200000;

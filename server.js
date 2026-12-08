@@ -463,6 +463,18 @@ function playlistAutomationPayload(room) {
   };
 }
 
+const legacyPhoneMicSlots = 12;
+const widePhoneMicSlots = 24;
+
+function phoneMicSlotLimit(room) {
+  return room.capabilities.includes('wideMicSlotsV1') ? widePhoneMicSlots : legacyPhoneMicSlots;
+}
+
+function roomCapacity(room, requested) {
+  const slots = Number(requested);
+  return Math.max(1, Math.min(phoneMicSlotLimit(room), Number.isFinite(slots) ? Math.round(slots) : 6));
+}
+
 function createRoom(hostConn, hello, webApp, companionViews) {
   const roomId = randomId('room');
   const displayCode = allocateCode();
@@ -474,7 +486,6 @@ function createRoom(hostConn, hello, webApp, companionViews) {
     host: hostConn,
     createdAt: nowIso(),
     expiresAt: new Date(Date.now() + roomTtlMs).toISOString(),
-    maxPlayers: Math.max(1, Math.min(12, Number(hello.maxPlayers || 6))),
     capabilities: Array.isArray(hello.capabilities) ? hello.capabilities : [],
     gameVersion: String(hello.gameVersion || ''),
     bridgeVersion: String(hello.bridgeVersion || ''),
@@ -515,6 +526,7 @@ function createRoom(hostConn, hello, webApp, companionViews) {
     hostDisconnectedAtMs: null,
     lastSeenMs: Date.now()
   };
+  room.maxPlayers = roomCapacity(room, hello.maxPlayers ?? 6);
 
   roomsById.set(roomId, room);
   roomsByCode.set(displayCode, room);
@@ -523,6 +535,7 @@ function createRoom(hostConn, hello, webApp, companionViews) {
   hostConn.hostToken = hostToken;
   hostConn.sendJson({
     type: 'room.created',
+    maxPhoneMicSlots: phoneMicSlotLimit(room),
     managedCompanionRolesV1: managedCompanionRoles(room),
     partyQuizV1: true,
     partyAudienceV1: true,
@@ -707,10 +720,16 @@ function resumeRoom(hostConn, hello, webApp, companionViews) {
     room.host.close();
   }
   attachHostToRoom(hostConn, room, hostToken);
-  if (Number.isFinite(Number(hello.maxPlayers))) {
-    room.maxPlayers = Math.max(highestOccupiedSlot(room), Math.min(12, Math.max(1, Number(hello.maxPlayers))));
-  }
   room.capabilities = Array.isArray(hello.capabilities) ? hello.capabilities : room.capabilities;
+  const slotLimit = phoneMicSlotLimit(room);
+  for (const player of room.players.values()) {
+    if (player.slot > slotLimit) {
+      markSlotSwitch(player, 0);
+      player.slot = 0;
+    }
+  }
+  room.inputs = room.inputs?.filter(input => input.local || input.slot <= slotLimit);
+  room.maxPlayers = Math.max(highestOccupiedSlot(room), roomCapacity(room, hello.maxPlayers ?? room.maxPlayers));
   room.gameVersion = String(hello.gameVersion || room.gameVersion || '');
   room.bridgeVersion = String(hello.bridgeVersion || room.bridgeVersion || '');
   if (webApp?.specified || !room.webApp) {
@@ -720,6 +739,7 @@ function resumeRoom(hostConn, hello, webApp, companionViews) {
   if (companionViews) updateCompanionViews(room, companionViews);
   hostConn.sendJson({
     type: 'room.resumed',
+    maxPhoneMicSlots: slotLimit,
     managedCompanionRolesV1: managedCompanionRoles(room),
     ...(room.quiz?.interrupted && {interruptedQuizId:room.quiz.id}),
     partyQuizV1: true,
@@ -741,9 +761,10 @@ function resumeRoom(hostConn, hello, webApp, companionViews) {
   }
   sendRemotePlayersSnapshotToHost(room);
   broadcastPlayers(room, {type:'host.resumed',protocol:protocolVersion,
-    roomId:room.roomId,displayCode:room.displayCode,managedCompanionRolesV1:managedCompanionRoles(room)});
+    roomId:room.roomId,displayCode:room.displayCode,managedCompanionRolesV1:managedCompanionRoles(room),
+    maxPhoneMicSlots:slotLimit});
   if (room.formation) broadcastFormation(room);
-  updateRoomGameState(room);
+  updateRoomGameState(room, {broadcast:true});
   broadcastPlaylistAutomation(room);
   log('room.resumed', { roomId: room.roomId, displayCode: room.displayCode, players: room.players.size, webApp: room.webApp || 'default' });
   return room;
@@ -949,6 +970,7 @@ function updateRoomGameState(room, options = {}) {
     seq: (Number(room.gameState?.seq) || 0) + 1,
     players: [...room.players.values()].filter((player) => isLivePlayer(player)).map((player) => publicPlayer(player)),
     maxPlayers: room.maxPlayers,
+    maxPhoneMicSlots: phoneMicSlotLimit(room),
     gamePlayerCount: activeGamePlayerCount(room),
     controllerPlayerId: room.controllerPlayerId,
     inputs: room.inputs || [],
@@ -1662,13 +1684,14 @@ function handleHostMessage(conn, msg) {
   }
 
   if (msg.type === 'input.state') {
+    const slotLimit = phoneMicSlotLimit(room);
     room.playerColors = (Array.isArray(msg.playerColors) ? msg.playerColors : []).slice(0,24)
       .map(color => typeof color === 'string' && /^#[0-9a-f]{6}$/i.test(color) ? color : null);
     room.inputs = (Array.isArray(msg.inputs) ? msg.inputs : []).filter(input=>
-      Number.isInteger(input.slot)&&input.slot>=1&&input.slot<=(input.local===true?24:12)).map(input=>({slot:input.slot,
+      Number.isInteger(input.slot)&&input.slot>=1&&input.slot<=(input.local===true?24:slotLimit)).map(input=>({slot:input.slot,
         local:input.local===true,source:['local','direct','server'].includes(input.source)?input.source:'server',
         name:String(input.name||'').slice(0,80)}));
-    room.maxPlayers=Math.max(room.maxPlayers,Math.min(12,activeGamePlayerCount(room)));
+    room.maxPlayers=Math.max(room.maxPlayers,Math.min(slotLimit,activeGamePlayerCount(room)));
     updateRoomGameState(room,{broadcast:true});
     return;
   }
@@ -1687,6 +1710,7 @@ function handleHostMessage(conn, msg) {
       controllerPlayerId: managedCompanionRoles(room) ? room.controllerPlayerId
         : msg.controllerPlayerId ?? room.controllerPlayerId,
       maxPlayers: room.maxPlayers,
+      maxPhoneMicSlots: phoneMicSlotLimit(room),
       inputs: room.inputs || [],
       playerColors: room.playerColors || [],
       gamePlayerCount: Array.isArray(room.inputs) ? activeGamePlayerCount(room) : Number.isFinite(Number(msg.gamePlayerCount))
@@ -1967,6 +1991,7 @@ function handleClientJoin(conn, msg) {
       avatarUrl: avatarUrlForFile(resumed.avatarFile),
       micDelayMs: resumed.micDelayMs || 0,
       maxPlayers: room.maxPlayers,
+      maxPhoneMicSlots: phoneMicSlotLimit(room),
       gamePlayerCount: activeGamePlayerCount(room),
       controllerPlayerId: room.controllerPlayerId,
       gameState: room.gameState,
@@ -2052,6 +2077,7 @@ function handleClientJoin(conn, msg) {
     avatarUrl: avatarUrlForFile(player.avatarFile),
     micDelayMs: player.micDelayMs || 0,
     maxPlayers: room.maxPlayers,
+    maxPhoneMicSlots: phoneMicSlotLimit(room),
     gamePlayerCount: activeGamePlayerCount(room),
     controllerPlayerId: room.controllerPlayerId,
     gameState: room.gameState,
@@ -2633,7 +2659,7 @@ async function handleClientMessage(conn, msg) {
       });
       return;
     }
-    const nextMaxPlayers = Math.max(highestOccupiedSlot(room), Math.min(12, requested));
+    const nextMaxPlayers = Math.max(highestOccupiedSlot(room), roomCapacity(room, requested));
     room.maxPlayers = nextMaxPlayers;
     updateRoomGameState(room);
     conn.sendJson({
