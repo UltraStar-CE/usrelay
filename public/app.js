@@ -93,6 +93,7 @@ const state = {
   scoreSnapshot: null,
   playerScore: null,
   maxPlayers: 6,
+  maxPhoneMicSlots: 12,
   songSelect: null,
   songLibraryProgress: null,
   songLibraryHash: '',
@@ -1666,6 +1667,7 @@ function renderAudioTiming() {
 
 function renderConnectionState() {
   digitalCalibration.update({roomId:state.roomId,playerId:state.playerId,slot:Number(state.slot),
+    maxPhoneMicSlots:state.maxPhoneMicSlots,
     supported:state.audioCalibrationV1, input:state.audioInput,
     running:Boolean(!state.hostRecovering && state.audioInput && (state.audioInput.synthetic ||
       (state.audioContext?.state==='running' && state.pcmWorklet))),
@@ -2300,10 +2302,15 @@ function renderLockLevel(level, label) {
   updateSongProgressView();
 }
 
+function micCapacity(requested = state.maxPlayers) {
+  return Math.max(1, Math.min(state.maxPhoneMicSlots, Number(requested || 6)));
+}
+
 function renderCapacityControl() {
-  const maxPlayers = Math.max(1, Math.min(12, Number(state.maxPlayers || 6)));
-  const signature = `${maxPlayers}|${state.role || ''}`;
+  const maxPlayers = micCapacity();
+  const signature = `${maxPlayers}|${state.maxPhoneMicSlots}|${state.role || ''}`;
   if (!shouldRenderSignature('capacityControl', signature)) return;
+  capacityInput.max = String(state.maxPhoneMicSlots);
   capacityInput.value = String(maxPlayers);
   capacityInput.disabled = state.role !== 'controller';
   setTextIfChanged(capacityValueLabel, `${maxPlayers} ${maxPlayers === 1 ? 'slot' : 'slots'}`);
@@ -2820,7 +2827,7 @@ function sendSlotProfile(slot, sourceButton) {
 
 function renderMicRooms() {
   if (!micRoomList) return;
-  const maxPlayers = Math.max(1, Math.min(12, Number(state.maxPlayers || 6)));
+  const maxPlayers = micCapacity();
   const players = Array.isArray(state.players) ? state.players : [];
   const shownSlot = displaySlot();
   const signature = [
@@ -5208,7 +5215,7 @@ function renderSongSelectState() {
 function renderSlotButtons() {
   if (!slotButtons) return;
   const players = Array.isArray(state.players) ? state.players : [];
-  const maxPlayers = Math.max(1, Math.min(12, Number(state.maxPlayers || 6)));
+  const maxPlayers = micCapacity();
   const signature = [
     maxPlayers,
     Number(state.slot || 0),
@@ -5517,6 +5524,7 @@ async function handleMessage(message) {
       role: message.role,
       managedCompanionRoles: message.managedCompanionRolesV1 === true,
       maxPlayers: Number(message.maxPlayers || state.maxPlayers || 6),
+      maxPhoneMicSlots: message.maxPhoneMicSlots === 24 ? 24 : 12,
       name: message.name || nameInput.value || state.name || ''
     });
     state.renderSignatures = {};
@@ -5557,6 +5565,7 @@ async function handleMessage(message) {
   if (message.type === 'host.resumed') {
     if (message.roomId === state.roomId) {
       state.managedCompanionRoles = message.managedCompanionRolesV1 === true;
+      state.maxPhoneMicSlots = message.maxPhoneMicSlots === 24 ? 24 : 12;
       resumeAfterGameReconnect();
       renderCompanionNavigation();
     }
@@ -6174,7 +6183,10 @@ let captureEpoch = 0;
 // drained. Keep transport counters increasing across input changes.
 const pcmPosition = { sequence: 0, sampleOffset: 0 };
 
-function nativeAudioActive() { return Boolean(!state.hostRecovering && state.rawPcmV1 && Number(state.slot) >= 1 && Number(state.slot) <= 12 && state.roomId); }
+function nativeAudioActive() {
+  return Boolean(!state.hostRecovering && state.rawPcmV1 && state.slot >= 1 &&
+    state.slot <= state.maxPhoneMicSlots && state.roomId);
+}
 
 async function stopMic() {
   digitalCalibration.cancel(true);
@@ -6950,11 +6962,11 @@ releaseControllerButton?.addEventListener('click', () => {
   sendRoleMessage('player.releaseController', {}, releaseControllerButton);
 });
 capacityInput.addEventListener('input', () => {
-  const maxPlayers = Math.max(1, Math.min(12, Number(capacityInput.value || state.maxPlayers || 6)));
+  const maxPlayers = micCapacity(capacityInput.value);
   capacityValueLabel.textContent = `${maxPlayers} ${maxPlayers === 1 ? 'slot' : 'slots'}`;
 });
 capacityInput.addEventListener('change', () => {
-  const maxPlayers = Math.max(1, Math.min(12, Number(capacityInput.value || state.maxPlayers || 6)));
+  const maxPlayers = micCapacity(capacityInput.value);
   sendRoomMessage('room.setMaxPlayers', { maxPlayers });
 });
 toggleDebugButton.addEventListener('click', () => {

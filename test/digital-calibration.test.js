@@ -41,6 +41,22 @@ test('song start cancels active measurement; stale replies cannot revive it',()=
   assert.equal(f.calibration.result,null);
 });
 
+test('calibration works in slot 24 only with an advertised wide room', () => {
+  const f = fixture();
+  f.context.slot = 24;
+  f.calibration.update(f.context);
+  f.time = 3000;
+  f.calibration.update(f.context);
+  assert.equal(f.sent.length, 0);
+  f.context.maxPhoneMicSlots = 24;
+  f.time = 6000;
+  f.calibration.update(f.context);
+  assert.equal(f.sent[0].type, 'audio.calibration.request');
+  f.context.maxPhoneMicSlots = 12;
+  f.calibration.update(f.context);
+  assert.equal(f.sent.at(-1).type, 'audio.calibration.cancel');
+});
+
 test('route and input changes invalidate previous compensation; no stale start waveform',()=>{
   const f=fixture();f.calibration.update(f.context);f.time=3000;f.calibration.update(f.context);
   const id=f.sent[0].requestId;f.context.route='server';f.calibration.update(f.context);

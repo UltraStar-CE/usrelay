@@ -58,6 +58,13 @@ A browser can supply a random `microphoneCalibrationId` on join. The relay
 includes it only in the host's player snapshot for calibration lookup. It does
 not replace the room's player identity or tokens.
 
+Hosts that support all 24 phone microphone slots advertise `wideMicSlotsV1`
+and request the capacity in `host.hello.maxPlayers`. The relay confirms the
+limit in `room.created.maxPhoneMicSlots` and `room.resumed.maxPhoneMicSlots`.
+A missing field means 12 slots. The relay also sends the limit to companions
+in `client.joined` and `host.resumed`. Within that limit, `maxPlayers`
+describes the room's current microphone capacity.
+
 ## Commands, acknowledgements and reconnection
 
 Send `{type:"control.command", protocol:1, commandId:42, command:"song.list",
