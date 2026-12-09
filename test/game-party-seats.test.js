@@ -106,6 +106,31 @@ test('wide phone mic slots negotiate at handshake and keep the assigned lane dur
     assert.equal(snapshot.players.find(player => player.playerId === identity.playerId).slot, 24);
   });
 
+test('resuming with a legacy host releases only mic slots over twelve', {timeout:10000}, async t => {
+  const {open, createRoom, phone} = await startRelay(t);
+  const {host, room} = await createRoom({maxPlayers:24, capabilities:['rawPcmV1','wideMicSlotsV1']});
+  const wide = await phone(room, 'Wide mic', 24);
+  const legacy = await phone(room, 'Legacy mic', 12);
+  assert.equal(wide.identity.slot, 24);
+  assert.equal(legacy.identity.slot, 12);
+
+  host.socket.close();
+  await wide.client.read('host.disconnected');
+  const resumed = await open('host');
+  resumed.send({type:'host.hello', roomId:room.roomId, hostToken:room.hostToken, maxPlayers:24,
+    capabilities:['rawPcmV1']});
+  const ready = await wide.client.read('host.resumed');
+  assert.equal(ready.maxPhoneMicSlots, 12);
+  const events = wide.client.messages.slice(0, wide.client.messages.indexOf(ready));
+  assert.ok(events.some(message => message.type==='player.assigned' &&
+    message.playerId===wide.identity.playerId && message.slot===0), 'released phone receives its mic cleanup event before resuming');
+  assert.ok(!events.some(message => message.type==='player.assigned' &&
+    message.playerId===legacy.identity.playerId && message.slot===0), 'legacy-compatible phone stays assigned');
+  const {players} = await resumed.read('remote.players.snapshot');
+  assert.equal(players.find(player => player.playerId===wide.identity.playerId).slot, 0);
+  assert.equal(players.find(player => player.playerId===legacy.identity.playerId).slot, 12);
+});
+
 test('a mixed-view draft supports optional mics, a late spectator, and desktop organizer transfer',{timeout:10000},async t=>{
   const {open,createRoom,phone} = await startRelay(t);
   const {host,room} = await createRoom();
