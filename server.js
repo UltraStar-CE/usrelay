@@ -909,8 +909,12 @@ function managedCompanionRoles(room) {
   return room.capabilities.includes('managedCompanionRolesV1');
 }
 
-function refreshControllerPlayerId(room, joining = null) {
-  const managed = managedCompanionRoles(room);
+function singleControllerParty(room, partyActive = room.gameState?.partyActive === true) {
+  return partyActive && managedCompanionRoles(room);
+}
+
+function refreshControllerPlayerId(room, joining = null, partyActive = room.gameState?.partyActive === true) {
+  const managed = singleControllerParty(room, partyActive);
   const current = room.players.get(room.controllerPlayerId);
   if (!managed || (!isLivePlayer(current) && !current?.followingHostView)) {
     const active = [...room.players.values()].find(isLivePlayer);
@@ -920,8 +924,14 @@ function refreshControllerPlayerId(room, joining = null) {
     const role = !managed || room.controllerPlayerId === player.playerId ? 'controller' : 'singer';
     if (player.role === role) continue;
     player.role = role;
-    if (player !== joining) broadcastRoom(room, playerAssignedMessage(room, player));
+    if (player !== joining && isLivePlayer(player)) broadcastRoom(room, playerAssignedMessage(room, player));
   }
+}
+
+function syncPartyControllerMode(room, partyActive) {
+  if (singleControllerParty(room) === singleControllerParty(room, partyActive)) return;
+  refreshControllerPlayerId(room, null, partyActive);
+  sendRemotePlayersSnapshotToHost(room);
 }
 
 function isLivePlayer(player) {
@@ -1621,6 +1631,7 @@ function handleHostMessage(conn, msg) {
       closeFormationSignup(room,'signup_closed');
       for (const key of ['lastApiState','lastSongStarted','lastSongLyrics','lastScreenInfo',
         'lastSongSelectState','lastSongLibraryProgress','lastCatalogManifest','lastContinuousState']) room[key] = null;
+      syncPartyControllerMode(room, true);
       room.gameState = {type:'game.state', protocol:protocolVersion, state:'party_quiz',
         partyActive:true, seq:(Number(room.gameState?.seq) || 0) + 1};
       broadcastPlayers(room, room.gameState);
@@ -1656,6 +1667,7 @@ function handleHostMessage(conn, msg) {
       sendClient:(id,message)=>!room.quiz?.sealed && room.players.get(id)?.conn?.sendJson({...message,protocol:protocolVersion}),
       broadcast:message=>!room.quiz?.sealed && broadcastPlayers(room,{...message,protocol:protocolVersion})});
   }
+  if (msg.type === 'game.state' && conn !== room.host) return;
   if (room.hostedParty) queueMicrotask(()=>room.hostedParty?.observe(msg));
 
   if (msg.type === 'api.state') {
@@ -1696,7 +1708,9 @@ function handleHostMessage(conn, msg) {
     return;
   }
   if (msg.type === 'game.state') {
-    if (conn === room.host) reconcileReactionSong(room, ['singing', 'paused'].includes(msg.state), msg.songSeq);
+    const partyActive = msg.partyActive === true;
+    reconcileReactionSong(room, ['singing', 'paused'].includes(msg.state), msg.songSeq);
+    syncPartyControllerMode(room, partyActive);
     if (room.lastScreenInfo?.screen !== msg.state) room.lastScreenInfo = null;
     if (!['singing', 'paused'].includes(msg.state)) {
       room.lastSongStarted = null;
@@ -1707,7 +1721,7 @@ function handleHostMessage(conn, msg) {
       seq: Math.max(Number(room.gameState?.seq) || 0, Number(msg.seq) || 0) + 1,
       protocol: protocolVersion,
       players: mergeHostPlayersWithRoomSlots(room, msg.players),
-      controllerPlayerId: managedCompanionRoles(room) ? room.controllerPlayerId
+      controllerPlayerId: singleControllerParty(room, partyActive) ? room.controllerPlayerId
         : msg.controllerPlayerId ?? room.controllerPlayerId,
       maxPlayers: room.maxPlayers,
       maxPhoneMicSlots: phoneMicSlotLimit(room),
@@ -2195,14 +2209,26 @@ function formationAck(conn, lobbyId, requestId, accepted, reason) {
     requestId, accepted, ...(reason && {reason})});
 }
 
+function closeFormation(room) {
+  const {id, pending, timer} = room.formation;
+  clearTimeout(timer);
+  room.formation = null;
+  if (pending) formationAck(room.players.get(pending.hostPlayerId)?.conn,id,pending.requestId,false,'lobby_closed');
+  broadcastRoom(room,{type:'party.formation.state',protocol:protocolVersion,lobbyId:id,status:'closed'});
+}
+
 function handleHostFormation(conn, room, msg) {
   const {lobbyId,requestId} = msg;
   if (!validPartyRequestId(lobbyId) || !validPartyRequestId(requestId)) return;
   if (msg.type === 'party.formation.open') {
     room.formationIds ||= new Set();
-    if (!room.formation && !room.formationIds.has(lobbyId) && room.formationIds.size < 1024) {
-      room.formation = PartyFormation.open(msg, room.players);
-      if (room.formation) {
+    if (!room.formationIds.has(lobbyId) && room.formationIds.size < 1024) {
+      const formation = PartyFormation.open(msg, room.players);
+      if (formation) {
+        // A host can lose its close message when the connection drops. A new
+        // valid lobby replaces the previous draft without reviving used IDs.
+        if (room.formation) closeFormation(room);
+        room.formation = formation;
         room.formationIds.add(lobbyId);
         for (const pending of room.partySeatClaims.values())
           sendPartySeatAck(pending.conn,room,pending.requestId,pending.seatId,false,'lobby_busy');
@@ -2219,9 +2245,7 @@ function handleHostFormation(conn, room, msg) {
     return;
   }
   if (msg.type === 'party.formation.close') {
-    clearTimeout(room.formation.timer);
-    room.formation = null;
-    broadcastRoom(room,{type:'party.formation.state',protocol:protocolVersion,lobbyId,status:'closed'});
+    closeFormation(room);
     formationAck(conn,lobbyId,requestId,true);
   } else if (msg.type === 'party.formation.transfer') {
     const accepted = room.formation.transfer(msg.targetPlayerId,room.players);
@@ -2272,7 +2296,8 @@ function handlePartyMicAssignment(conn, room, msg) {
     return reply('invalid_request');
   }
 
-  const validSlot = slot => Number.isInteger(slot) && slot >= 0 && slot <= room.maxPlayers;
+  const slotLimit = phoneMicSlotLimit(room);
+  const validSlot = slot => Number.isInteger(slot) && slot >= 0 && slot <= slotLimit;
   const moves = new Map();
   const destinations = new Set();
   for (const entry of assignments) {
@@ -2303,6 +2328,7 @@ function handlePartyMicAssignment(conn, room, msg) {
     player.slot = slot;
   }
   if (changed.length) {
+    room.maxPlayers = Math.max(room.maxPlayers, highestOccupiedSlot(room));
     // The host verifies the final owner map before acting on the acknowledgment.
     sendRemotePlayersSnapshotToHost(room);
     for (const {player} of changed) broadcastPlayers(room, playerAssignedMessage(room, player));
@@ -2597,7 +2623,7 @@ async function handleClientMessage(conn, msg) {
   if (['player.requestController', 'player.releaseController', 'player.setRole'].includes(msg.type)) {
     const target = msg.type === 'player.setRole' ? room.players.get(String(msg.targetPlayerId || '')) : player;
     let reason = null;
-    if (managedCompanionRoles(room)) {
+    if (singleControllerParty(room)) {
       if (player.role !== 'controller') reason = 'not_controller';
       else if (msg.type === 'player.releaseController') {
         const next = [...room.players.values()].find(candidate => candidate !== player && isLivePlayer(candidate));
@@ -2711,6 +2737,11 @@ async function handleClientMessage(conn, msg) {
         reason: 'unknown_command',
         gameStateSeq: room.gameState?.seq || 0
       });
+      return;
+    }
+    if (command === 'continuous.start' && room.gameState?.partyActive === true) {
+      conn.sendJson({type:'ack', protocol:protocolVersion, commandId:msg.commandId,
+        accepted:false, reason:'native_party_active', gameStateSeq:room.gameState.seq});
       return;
     }
     log('control.forwarded', { roomId: room.roomId, playerId: player.playerId, command, commandId: msg.commandId });
@@ -3215,7 +3246,7 @@ class WebSocketConnection {
       updateReactionEligibility(room, player, false);
       if (room.formation) broadcastFormation(room);
       room.partySeatClaims.delete(player.playerId);
-      if (managedCompanionRoles(room) && room.controllerPlayerId === player.playerId) {
+      if (singleControllerParty(room) && room.controllerPlayerId === player.playerId) {
         updateRoomGameState(room, {broadcast:true});
       } else room.hostedParty?.rosterChanged();
       if (player.resumeTimer) clearTimeout(player.resumeTimer);

@@ -6,8 +6,9 @@ function catalogIdentity(song) {
 
 // Votes choose upcoming songs. USCE owns playback, results, timing and advancement.
 export class PartySession {
-  constructor({players, library, playlist, gameState, send, command, now = Date.now, catalogReady = () => true}) {
-    Object.assign(this,{players,library,playlist,gameState,send,command,now,catalogReady});
+  constructor({players, library, playlist, gameState, send, command, now = Date.now, catalogReady = () => true,
+    nativePartyActive = () => false}) {
+    Object.assign(this,{players,library,playlist,gameState,send,command,now,catalogReady,nativePartyActive});
     this.likes=new Map(); this.played=new Set(); this.leaderboard=new Map();
     this.scoredRounds=new Set(); this.awards=new SessionAwards();
     this.enabled=false; this.gameActive=false; this.dirty=true;
@@ -180,7 +181,7 @@ export class PartySession {
   tick() {
     if(!this.catalogReady()) {if(this.dirty){this.publish();this.dirty=false;}return;}
     if(this.dirty) this.refresh();
-    if(this.enabled&&!this.gameActive&&this.queue.length&&
+    if(this.enabled&&!this.gameActive&&!this.nativePartyActive()&&this.queue.length&&
       ![...this.pending.values()].includes('start')&&['main_menu','song_select'].includes(this.gameState())) {
       this.deadline=0;
       this.issue('continuous.start',{songIds:this.queue.map(s=>Number(s.songId)),...this.playback},'start');

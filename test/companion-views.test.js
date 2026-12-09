@@ -146,16 +146,21 @@ test('managed companion roles isolate shared controls and recover them after con
   const controller = await connect(t, port, 'client');
   controller.send({...join,name:'Organizer'});
   const admin = await controller.read(m => m.type === 'client.joined');
-  host.send({type:'game.state',state:'party_lobby',partyActive:true});
-  await controller.read(m => m.type === 'game.state' && m.partyActive);
   const guest = await connect(t, port, 'client');
   guest.send({...join,name:'Singer',role:'controller'});
   const member = await guest.read(m => m.type === 'client.joined');
   assert.equal(admin.role,'controller');
-  assert.equal(member.role,'singer');
+  assert.equal(member.role,'controller');
   assert.equal(member.managedCompanionRolesV1,true);
-  assert.equal(member.gameState.partyActive,true);
   assert.equal(member.controllerPlayerId,admin.playerId);
+  await guest.read(m => m.type === 'player.assigned' && m.playerId === member.playerId && m.role === 'controller');
+  guest.send({type:'control.command',commandId:'outside',command:'game.pause'});
+  assert.equal((await host.read(m => m.commandId === 'outside')).role,'controller');
+
+  host.send({type:'game.state',state:'party_lobby',partyActive:true});
+  await guest.read(m => m.type === 'player.assigned' && m.playerId === member.playerId && m.role === 'singer');
+  const activeParty = await guest.read(m => m.type === 'game.state' && m.partyActive);
+  assert.equal(activeParty.players.find(player=>player.playerId===member.playerId).role,'singer');
   for (const command of ['game.pause','song.start','playlist.create','party.stop','player.kick']) {
     guest.send({type:'control.command', commandId:command, command, role:'controller'});
     const reply = await guest.read(m => m.type === 'ack' && m.commandId === command);
@@ -202,6 +207,11 @@ test('managed companion roles isolate shared controls and recover them after con
   const catalogController = await connect(t, port, 'client');
   catalogController.send({...catalogJoin,...credentials(member)});
   assert.equal((await catalogController.read(m => m.type === 'client.joined')).role,'controller');
+  host.send({type:'game.state',state:'main_menu',partyActive:false});
+  const regular = await catalogGuest.read(m=>m.type==='game.state' && m.state==='main_menu');
+  assert.deepEqual(regular.players.map(player=>player.role),['controller','controller']);
+  catalogGuest.send({type:'control.command',commandId:'exited',command:'game.pause'});
+  assert.equal((await host.read(m=>m.commandId==='exited')).role,'controller');
   catalogGuest.send({type:'client.leave'});
   const left = await catalogController.read(m => m.type === 'player.left' && m.playerId === admin.playerId);
   assert.equal(left.reason,'left');

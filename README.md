@@ -27,9 +27,10 @@ the room link.
   and Party features. Controllers can save singer names, difficulty and photo
   references in their browser for reuse. Photos remain on the relay where they
   were uploaded. Game administration is available through the optional Admin
-  tab for the room controller. In supported games the first phone to join is
-  the controller, and another connected phone takes over if it leaves. Phone
-  and connection preferences are in Settings.
+  tab. In native Party, supported games use a single controller. The first
+  connected phone gets control, and another connected phone takes over if it
+  leaves. Outside Party, connected phones share controls. Phone and connection
+  preferences are in Settings.
 - **Catalog** browses and searches the game's song library. Likes, performance
   requests, and text-only song wishes serve different purposes. Wishes never
   add songs to the game library or playback queue.

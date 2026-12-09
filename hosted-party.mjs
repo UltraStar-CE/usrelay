@@ -13,11 +13,13 @@ export class HostedParty {
       nextId:()=>++this.sequence});
     this.party=new PartySession({players:()=>room.players,library:()=>this.library,playlist:()=>this.playlist,
       gameState:()=>room.gameState?.state||'waiting',now,catalogReady:()=>this.loaded&&!this.suspended,
+      nativePartyActive:()=>room.gameState?.partyActive===true,
       send:message=>message.targetPlayerId||message.playerId
         ? sendClient(message.targetPlayerId||message.playerId,{...message,libraryHash:this.loaded?this.loadedSnapshotId:this.snapshotId}) : broadcast({...message,libraryHash:this.loaded?this.loadedSnapshotId:this.snapshotId}),
       command:message=>sendHost({...message,protocol:1})});
     this.requestBook=new PerformanceRequests({library:()=>this.library,ready:()=>this.loaded&&!this.suspended,
-      canStart:()=>!this.party.enabled&&!this.party.gameActive&&['main_menu','song_select'].includes(room.gameState?.state),
+      canStart:()=>!this.party.enabled&&!this.party.gameActive&&room.gameState?.partyActive!==true&&
+        ['main_menu','song_select'].includes(room.gameState?.state),
       command:(command,args)=>this.requests.request(command,args),publish:message=>broadcast({...message,protocol:1})});
     if(room.lastContinuousState)this.requestBook.observe(room.lastContinuousState);
   }
