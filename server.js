@@ -763,7 +763,7 @@ function resumeRoom(hostConn, hello, webApp, companionViews) {
   }
   sendRemotePlayersSnapshotToHost(room);
   // An assignment event stops phone capture. The game snapshot only updates its displayed slot.
-  for (const player of releasedPlayers) broadcastPlayers(room, playerAssignedMessage(room, player));
+  for (const player of releasedPlayers) player.conn?.sendJson(playerAssignedMessage(room, player));
   broadcastPlayers(room, {type:'host.resumed',protocol:protocolVersion,
     roomId:room.roomId,displayCode:room.displayCode,managedCompanionRolesV1:managedCompanionRoles(room),
     maxPhoneMicSlots:slotLimit});

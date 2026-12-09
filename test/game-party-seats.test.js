@@ -124,8 +124,9 @@ test('resuming with a legacy host releases only mic slots over twelve', {timeout
   const events = wide.client.messages.slice(0, wide.client.messages.indexOf(ready));
   assert.ok(events.some(message => message.type==='player.assigned' &&
     message.playerId===wide.identity.playerId && message.slot===0), 'released phone receives its mic cleanup event before resuming');
-  assert.ok(!events.some(message => message.type==='player.assigned' &&
-    message.playerId===legacy.identity.playerId && message.slot===0), 'legacy-compatible phone stays assigned');
+  await legacy.client.read('host.resumed');
+  assert.ok(!legacy.client.messages.some(message => message.type==='player.assigned' && message.slot===0),
+    'other phones do not receive the released phone\'s event');
   const {players} = await resumed.read('remote.players.snapshot');
   assert.equal(players.find(player => player.playerId===wide.identity.playerId).slot, 0);
   assert.equal(players.find(player => player.playerId===legacy.identity.playerId).slot, 12);
