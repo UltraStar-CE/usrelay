@@ -31,8 +31,9 @@ the phone microphone slot. Explicit links to allowed views continue to work
 with older games that offer several views.
 
 When the game advertises `managedCompanionRolesV1` in `host.hello.capabilities`,
-the relay confirms it in `room.created` and `room.resumed`, assigns one phone as
-controller and joins other phones as singers.
+the relay confirms support in `room.created` and `room.resumed`. When the game
+reports `partyActive:true`, the relay assigns one phone as controller and joins
+other phones as singers. Outside native Party, all phones keep shared controls.
 The first connected phone becomes controller. The relay can promote a connected
 singer when the controller leaves, and retains the controller's identity during
 a game-directed view handoff. The controller can transfer control to another
@@ -64,6 +65,8 @@ limit in `room.created.maxPhoneMicSlots` and `room.resumed.maxPhoneMicSlots`.
 A missing field means 12 slots. The relay also sends the limit to companions
 in `client.joined` and `host.resumed`. Within that limit, `maxPlayers`
 describes the room's current microphone capacity.
+An authenticated host's Party microphone assignment can raise that capacity
+to the highest assigned lane, within the negotiated limit.
 
 ## Commands, acknowledgements and reconnection
 
@@ -170,6 +173,9 @@ answering with `party.formation.result` and the same `lobbyId` and
 private `party.formation.ack` for actions. Ready succeeds only after a
 matching accepted result, otherwise the draft returns to editing.
 The game closes the draft with `party.formation.close` when done.
+A valid open from the authenticated host with a fresh ID replaces any previous
+draft still held by the relay. The old draft's pending confirmation is rejected
+and its ID cannot be reused.
 
 Between completed rounds a game that sees `partyRosterEditV1` can open
 a separate formation with `betweenRounds:{organizer,teams:[{id,name,

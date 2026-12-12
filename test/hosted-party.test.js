@@ -1,6 +1,34 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {HostedParty} from '../hosted-party.mjs';
+
+test('native Party fences queued requests and vote matchmaking until it leaves', async () => {
+ const phone={playerId:'a',name:'A',slot:1,role:'controller'};
+ const room={players:new Map([['a',phone]]),gameState:{state:'song_select',partyActive:true}};
+ const commands=[];
+ const hosted=new HostedParty({room,broadcast:()=>{},sendClient:()=>{},sendHost:msg=>{commands.push(msg);return true;}});
+ try {
+  hosted.loaded=true;
+  hosted.library=[{songId:7,catalogKey:'fixture',title:'Fixture'}];
+  hosted.observe({type:'continuous.state',active:false});
+  const add=await hosted.requestBook.handle({type:'request.add',catalogKey:'fixture'},phone);
+  assert.equal(add.accepted,true);
+  const startRequest={type:'request.start',id:add.id};
+  assert.equal((await hosted.requestBook.handle(startRequest,phone)).reason,'playback_not_idle');
+  assert.equal(hosted.requestBook.items[0].status,'queued');
+  assert.deepEqual(commands,[]);
+  hosted.handle({type:'party.like',playerId:'a',songId:7});
+  hosted.handle({type:'control.command',playerId:'a',commandId:4,command:'party.startMatchmaking',args:{minPlayers:1}});
+  assert.deepEqual(commands,[]);
+  room.gameState={state:'song_select',partyActive:false};
+  hosted.observe({type:'game.state'});
+  assert.equal(commands.length,1);
+  assert.equal(commands[0].command,'continuous.start');
+  hosted.observe({type:'game.state'});
+  assert.equal(commands.length,1);
+ } finally { hosted.close(); }
+});
+
 test('hosted Party loads songs through generic API and delegates playback to native continuous mode',async()=>{
  const room={players:new Map([['a',{playerId:'a',name:'A',slot:1,connected:true}]]),gameState:{state:'song_select'}};
  const commands=[],sent=[];let hosted;

@@ -314,8 +314,9 @@ test('desktop seat requests use the joined identity and receive private results'
 });
 
 test('desktop microphone handoffs validate and move slots in one room transaction', {timeout:10000}, async t => {
-  const {createRoom, phone} = await startRelay(t);
-  const {host, room} = await createRoom();
+  const {open, createRoom, phone} = await startRelay(t);
+  const {host, room} = await createRoom({capabilities:['rawPcmV1','managedCompanionRolesV1']});
+  host.send({type:'game.state', state:'song_select', partyActive:true});
   const {client:first, identity:a} = await phone(room, 'A', 2);
   const {client:second, identity:b} = await phone(room, 'B', 3);
   const {client:unrelatedPhone, identity:unrelated} = await phone(room, 'Unrelated microphone', 4);
@@ -368,6 +369,23 @@ test('desktop microphone handoffs validate and move slots in one room transactio
   await disconnected;
   assert.equal((await assign('reserved-for-reconnect', [move(a, 0, 4)])).reason, 'slot_unavailable');
   assert.equal((await assign('restore', [move(a, 0, 3)])).accepted, true);
+  await host.read('player.disconnected', msg => msg.playerId === unrelated.playerId);
+  const restored = host.messages.filter(msg => msg.type === 'remote.players.snapshot').at(-1);
+  const reservation = restored.players.find(p => p.playerId === unrelated.playerId);
+  assert.equal(reservation?.slot, 4);
+  assert.equal(reservation.connected, false);
+  assert.equal((await assign('offline-move', [move(unrelated, 4, 3)])).reason, 'stale_assignment');
+  assert.equal((await assign('wrong-source', [move(unrelated, 2, 0)])).reason, 'stale_assignment');
+  const handoff = [move(a, 3, 4), move(unrelated, 4, 0)];
+  assert.equal((await assign('release', handoff)).accepted, true);
+  assert.equal((await assign('release-replay', handoff)).reason, 'stale_assignment');
+  const resumed = await open('client');
+  resumed.send({type:'client.join', displayCode:room.displayCode, name:unrelated.name,
+    playerId:unrelated.playerId, playerToken:unrelated.playerToken});
+  assert.equal((await resumed.read('client.joined')).slot, 0);
+  await host.read('remote.players.snapshot', msg =>
+    msg.players.some(p => p.playerId === a.playerId && p.slot === 4) &&
+    msg.players.some(p => p.playerId === unrelated.playerId && p.slot === 0));
 });
 test('backing choir cues reach only the designated participant in the same room', {timeout:10000}, async t => {
   const {createRoom, phone} = await startRelay(t);
@@ -706,4 +724,108 @@ test('declared audience targets, reaction bursts and phrase boundaries stay scop
   await client.read('party.audience.state', m => m.id === 'phrase-2');
   client.send({...act,id:'phrase-1',sequence:4});
   assert.deepEqual((await host.read('party.audience.result', m => m.id === 'phrase-2')).counts,[0]);
+});
+
+test('host Party assignments can raise a low room capacity within the negotiated slot limit', {timeout:10000}, async t => {
+  const {createRoom,phone} = await startRelay(t);
+  const {host,room} = await createRoom();
+  const {client,identity} = await phone(room,'Singer',2);
+  assert.equal(identity.maxPlayers,4);
+  client.send({type:'player.requestSlot',slot:6});
+  assert.equal((await client.read('error')).code,'player.bad_slot');
+  const move = async (slot, requestId) => {
+    host.send({type:'party.mic.assign',requestId,assignments:[{playerId:identity.playerId,fromSlot:2,slot}]});
+    return host.read('party.mic.ack', msg=>msg.requestId===requestId);
+  };
+  assert.equal((await move(13,'above-legacy-limit')).reason,'invalid_request');
+  assert.equal((await move(6,'raise-capacity')).accepted,true);
+  const state = await client.read('game.state', msg=>msg.maxPlayers===6);
+  assert.equal(state.players.find(player=>player.playerId===identity.playerId).slot,6);
+});
+
+test('a fresh valid host lobby replaces a stale one after resuming', {timeout:10000}, async t => {
+  const {open,createRoom,phone} = await startRelay(t);
+  const {host,room} = await createRoom();
+  const {client} = await phone(room,'Organizer');
+  const opening = {type:'party.formation.open',lobbyId:'old',requestId:'open-old',
+    minTeams:1,maxTeams:2,maxPlayersPerTeam:2,maxParticipants:4,formTeamsTogether:true};
+  host.send(opening);
+  const first = await client.read('party.formation.state', msg=>msg.lobbyId==='old');
+  client.send({type:'party.formation.join',lobbyId:'old',requestId:'join',revision:first.revision});
+  const joined = await client.read('party.formation.state', msg=>msg.lobbyId==='old'&&msg.revision>first.revision);
+  client.send({type:'party.formation.ready',lobbyId:'old',requestId:'pending-ready',revision:joined.revision});
+  await host.read('party.formation.ready', msg=>msg.requestId==='pending-ready');
+  host.socket.close();
+  await client.read('host.disconnected');
+
+  const resumed = await open('host');
+  resumed.send({type:'host.hello',roomId:room.roomId,hostToken:room.hostToken});
+  await resumed.read('room.resumed');
+  const openNew = { ...opening,lobbyId:'new',requestId:'open-new' };
+  resumed.send({...openNew,maxTeams:0,requestId:'invalid'});
+  assert.equal((await resumed.read('party.formation.ack', msg=>msg.requestId==='invalid')).reason,'invalid_lobby');
+  assert.ok(!client.messages.some(msg=>msg.type==='party.formation.state'&&msg.lobbyId==='old'&&msg.status==='closed'));
+
+  resumed.send(openNew);
+  assert.equal((await resumed.read('party.formation.ack', msg=>msg.requestId==='open-new')).accepted,true);
+  assert.equal((await client.read('party.formation.ack', msg=>msg.requestId==='pending-ready')).reason,'lobby_closed');
+  const closed = await client.read('party.formation.state', msg=>msg.lobbyId==='old'&&msg.status==='closed');
+  const fresh = await client.read('party.formation.state', msg=>msg.lobbyId==='new');
+  assert.ok(client.messages.indexOf(closed)<client.messages.indexOf(fresh));
+
+  resumed.send({type:'party.formation.result',lobbyId:'old',requestId:'pending-ready',accepted:true});
+  resumed.send({...opening,requestId:'replayed'});
+  assert.equal((await resumed.read('party.formation.ack', msg=>msg.requestId==='replayed')).reason,'invalid_lobby');
+  resumed.send({...openNew,requestId:'retry-current'});
+  assert.equal((await resumed.read('party.formation.ack', msg=>msg.requestId==='retry-current')).accepted,true);
+});
+
+test('direct continuous start waits until native Party has exited', {timeout:10000}, async t => {
+  const {createRoom,phone} = await startRelay(t);
+  const {host,room} = await createRoom();
+  const {client} = await phone(room,'Controller');
+  host.send({type:'game.state',state:'song_select',partyActive:true});
+  await client.read('game.state', msg=>msg.partyActive===true);
+  client.send({type:'control.command',commandId:32,command:'continuous.start',args:{songIds:[7]}});
+  assert.equal((await client.read('ack', msg=>msg.commandId===32)).reason,'native_party_active');
+  assert.ok(!host.messages.some(msg=>msg.type==='control.command'&&msg.commandId===32));
+  host.send({type:'game.state',state:'song_select',partyActive:false});
+  await client.read('game.state', msg=>msg.partyActive===false);
+  client.send({type:'control.command',commandId:33,command:'continuous.start',args:{songIds:[7]}});
+  assert.deepEqual((await host.read('control.command', msg=>msg.commandId===33)).args.songIds,[7]);
+});
+
+test('Party reserves an offline mic through mode changes and capacity edits', {timeout:8000}, async t => {
+  const {createRoom, phone, open} = await startRelay(t);
+  const {host, room} = await createRoom({capabilities:['rawPcmV1','managedCompanionRolesV1']});
+  const {client:control} = await phone(room, 'Controller');
+  const {client, identity} = await phone(room, 'Singer', 4);
+  client.socket.close();
+  await host.read('player.disconnected', p => p.playerId === identity.playerId);
+  async function changeMode(partyActive) {
+    host.messages.length = 0;
+    host.send({type:'game.state', state:'song_select', partyActive});
+    const snapshot = await host.read('remote.players.snapshot');
+    return snapshot.players.find(p => p.playerId === identity.playerId);
+  }
+  assert.equal((await changeMode(true))?.slot, 4);
+  const other = await phone(room, 'Other', 4);
+  assert.equal(other.identity.slot, 0);
+  for (const type of ['player.requestSlot','player.slotProfile.set']) {
+    other.client.messages.length = 0;
+    other.client.send({type, slot:4});
+    await other.client.read('error', m => m.code === 'player.slot_taken');
+  }
+  control.send({type:'room.setMaxPlayers', commandId:42, maxPlayers:2});
+  assert.equal((await control.read('ack', m => m.commandId === 42)).accepted, true);
+  const probe = await phone(room, 'Probe');
+  assert.equal(probe.identity.maxPlayers, 4);
+  await host.read('remote.players.snapshot', m => m.players.some(p => p.playerId === probe.identity.playerId));
+  assert.equal(await changeMode(false), undefined);
+  const replacement = await phone(room, 'Replacement', 4);
+  assert.equal(replacement.identity.slot, 4);
+  const resumed = await open('client');
+  resumed.send({type:'client.join', displayCode:room.displayCode, name:'Singer',
+    playerId:identity.playerId, playerToken:identity.playerToken});
+  assert.equal((await resumed.read('client.joined')).slot, 0);
 });
