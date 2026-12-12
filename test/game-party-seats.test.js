@@ -282,8 +282,9 @@ test('desktop seat requests use the joined identity and receive private results'
 });
 
 test('desktop microphone handoffs validate and move slots in one room transaction', {timeout:10000}, async t => {
-  const {createRoom, phone} = await startRelay(t);
-  const {host, room} = await createRoom();
+  const {open, createRoom, phone} = await startRelay(t);
+  const {host, room} = await createRoom({capabilities:['rawPcmV1','managedCompanionRolesV1']});
+  host.send({type:'game.state', state:'song_select', partyActive:true});
   const {client:first, identity:a} = await phone(room, 'A', 2);
   const {client:second, identity:b} = await phone(room, 'B', 3);
   const {client:unrelatedPhone, identity:unrelated} = await phone(room, 'Unrelated microphone', 4);
@@ -336,6 +337,23 @@ test('desktop microphone handoffs validate and move slots in one room transactio
   await disconnected;
   assert.equal((await assign('reserved-for-reconnect', [move(a, 0, 4)])).reason, 'slot_unavailable');
   assert.equal((await assign('restore', [move(a, 0, 3)])).accepted, true);
+  await host.read('player.disconnected', msg => msg.playerId === unrelated.playerId);
+  const restored = host.messages.filter(msg => msg.type === 'remote.players.snapshot').at(-1);
+  const reservation = restored.players.find(p => p.playerId === unrelated.playerId);
+  assert.equal(reservation?.slot, 4);
+  assert.equal(reservation.connected, false);
+  assert.equal((await assign('offline-move', [move(unrelated, 4, 3)])).reason, 'stale_assignment');
+  assert.equal((await assign('wrong-source', [move(unrelated, 2, 0)])).reason, 'stale_assignment');
+  const handoff = [move(a, 3, 4), move(unrelated, 4, 0)];
+  assert.equal((await assign('release', handoff)).accepted, true);
+  assert.equal((await assign('release-replay', handoff)).reason, 'stale_assignment');
+  const resumed = await open('client');
+  resumed.send({type:'client.join', displayCode:room.displayCode, name:unrelated.name,
+    playerId:unrelated.playerId, playerToken:unrelated.playerToken});
+  assert.equal((await resumed.read('client.joined')).slot, 0);
+  await host.read('remote.players.snapshot', msg =>
+    msg.players.some(p => p.playerId === a.playerId && p.slot === 4) &&
+    msg.players.some(p => p.playerId === unrelated.playerId && p.slot === 0));
 });
 test('backing choir cues reach only the designated participant in the same room', {timeout:10000}, async t => {
   const {createRoom, phone} = await startRelay(t);

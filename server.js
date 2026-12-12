@@ -1127,12 +1127,17 @@ function validMicrophoneCalibrationId(value) {
 }
 
 function remotePlayersSnapshotMessage(room) {
+  // Keep the reservation visible to the Party host across unrelated snapshots.
+  const players = [...room.players.values()];
+  const liveSlots = new Set(players.filter(isLivePlayer).map(player => player.slot));
+  const include = player => isLivePlayer(player) ||
+    (singleControllerParty(room) && player.slot > 0 && !liveSlots.has(player.slot));
   return {
     type: 'remote.players.snapshot',
     protocol: protocolVersion,
     roomId: room.roomId,
     gamePlayerCount: activeGamePlayerCount(room),
-    players: [...room.players.values()].filter((player) => isLivePlayer(player)).map((player) => ({
+    players: players.filter(include).map((player) => ({
       playerId: player.playerId,
       name: player.name,
       slot: player.slot,
@@ -2306,7 +2311,12 @@ function handlePartyMicAssignment(conn, room, msg) {
       return reply('invalid_request');
     }
     const player = room.players.get(entry.playerId);
-    if (!isLivePlayer(player) || player.slot !== entry.fromSlot) return reply('stale_assignment');
+    // During the reconnect grace period the host may release a known
+    // reservation, but cannot give a disconnected phone a new slot.
+    const release = singleControllerParty(room) && entry.fromSlot > 0 && entry.slot === 0;
+    if (!player || player.slot !== entry.fromSlot || (!release && !isLivePlayer(player))) {
+      return reply('stale_assignment');
+    }
     if (entry.slot > 0) destinations.add(entry.slot);
     moves.set(entry.playerId, {player, slot:entry.slot});
   }
@@ -2331,7 +2341,9 @@ function handlePartyMicAssignment(conn, room, msg) {
     room.maxPlayers = Math.max(room.maxPlayers, highestOccupiedSlot(room));
     // The host verifies the final owner map before acting on the acknowledgment.
     sendRemotePlayersSnapshotToHost(room);
-    for (const {player} of changed) broadcastPlayers(room, playerAssignedMessage(room, player));
+    for (const {player} of changed) {
+      if (isLivePlayer(player)) broadcastPlayers(room, playerAssignedMessage(room, player));
+    }
     updateRoomGameState(room, {broadcast:true});
   }
   return reply();
