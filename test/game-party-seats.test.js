@@ -762,3 +762,38 @@ test('direct continuous start waits until native Party has exited', {timeout:100
   client.send({type:'control.command',commandId:33,command:'continuous.start',args:{songIds:[7]}});
   assert.deepEqual((await host.read('control.command', msg=>msg.commandId===33)).args.songIds,[7]);
 });
+
+test('Party reserves an offline mic through mode changes and capacity edits', {timeout:8000}, async t => {
+  const {createRoom, phone, open} = await startRelay(t);
+  const {host, room} = await createRoom({capabilities:['rawPcmV1','managedCompanionRolesV1']});
+  const {client:control} = await phone(room, 'Controller');
+  const {client, identity} = await phone(room, 'Singer', 4);
+  client.socket.close();
+  await host.read('player.disconnected', p => p.playerId === identity.playerId);
+  async function changeMode(partyActive) {
+    host.messages.length = 0;
+    host.send({type:'game.state', state:'song_select', partyActive});
+    const snapshot = await host.read('remote.players.snapshot');
+    return snapshot.players.find(p => p.playerId === identity.playerId);
+  }
+  assert.equal((await changeMode(true))?.slot, 4);
+  const other = await phone(room, 'Other', 4);
+  assert.equal(other.identity.slot, 0);
+  for (const type of ['player.requestSlot','player.slotProfile.set']) {
+    other.client.messages.length = 0;
+    other.client.send({type, slot:4});
+    await other.client.read('error', m => m.code === 'player.slot_taken');
+  }
+  control.send({type:'room.setMaxPlayers', commandId:42, maxPlayers:2});
+  assert.equal((await control.read('ack', m => m.commandId === 42)).accepted, true);
+  const probe = await phone(room, 'Probe');
+  assert.equal(probe.identity.maxPlayers, 4);
+  await host.read('remote.players.snapshot', m => m.players.some(p => p.playerId === probe.identity.playerId));
+  assert.equal(await changeMode(false), undefined);
+  const replacement = await phone(room, 'Replacement', 4);
+  assert.equal(replacement.identity.slot, 4);
+  const resumed = await open('client');
+  resumed.send({type:'client.join', displayCode:room.displayCode, name:'Singer',
+    playerId:identity.playerId, playerToken:identity.playerToken});
+  assert.equal((await resumed.read('client.joined')).slot, 0);
+});

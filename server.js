@@ -931,18 +931,25 @@ function refreshControllerPlayerId(room, joining = null, partyActive = room.game
 function syncPartyControllerMode(room, partyActive) {
   if (singleControllerParty(room) === singleControllerParty(room, partyActive)) return;
   refreshControllerPlayerId(room, null, partyActive);
-  sendRemotePlayersSnapshotToHost(room);
+  sendRemotePlayersSnapshotToHost(room, partyActive);
 }
 
 function isLivePlayer(player) {
   return Boolean(player?.conn && !player.conn.closed);
 }
 
+function slotTaken(room, slot, except = null) {
+  if (slot <= 0) return false;
+  if (room.inputs?.some(input => input.local && input.slot === slot)) return true;
+  return [...room.players.values()].some(p => p !== except && p.slot === slot &&
+    (isLivePlayer(p) || singleControllerParty(room)));
+}
+
 function highestOccupiedSlot(room) {
   let highest = 0;
   for (const player of room.players.values()) {
     const slot = Number(player.slot);
-    if (isLivePlayer(player) && slot > 0) highest = Math.max(highest, slot);
+    if (slot > 0 && (isLivePlayer(player) || singleControllerParty(room))) highest = Math.max(highest, slot);
   }
   return highest;
 }
@@ -1126,12 +1133,12 @@ function validMicrophoneCalibrationId(value) {
   return typeof value === 'string' && /^[a-f0-9]{32}$/.test(value) ? value : undefined;
 }
 
-function remotePlayersSnapshotMessage(room) {
+function remotePlayersSnapshotMessage(room, partyActive) {
   // Keep the reservation visible to the Party host across unrelated snapshots.
   const players = [...room.players.values()];
   const liveSlots = new Set(players.filter(isLivePlayer).map(player => player.slot));
   const include = player => isLivePlayer(player) ||
-    (singleControllerParty(room) && player.slot > 0 && !liveSlots.has(player.slot));
+    (singleControllerParty(room, partyActive) && player.slot > 0 && !liveSlots.has(player.slot));
   return {
     type: 'remote.players.snapshot',
     protocol: protocolVersion,
@@ -1155,8 +1162,8 @@ function remotePlayersSnapshotMessage(room) {
   };
 }
 
-function sendRemotePlayersSnapshotToHost(room) {
-  room.host?.sendJson(remotePlayersSnapshotMessage(room));
+function sendRemotePlayersSnapshotToHost(room, partyActive) {
+  room.host?.sendJson(remotePlayersSnapshotMessage(room, partyActive));
 }
 
 function applyPlayerProfile(player, profile) {
@@ -1980,7 +1987,8 @@ function handleClientJoin(conn, msg) {
     resumed.companionView = view;
     resumed.followHostView = msg.followHostView === true;
     resumed.followingHostView = false;
-    if (resumed.followHostView && view !== 'full') resumed.slot = 0;
+    if ((resumed.followHostView && view !== 'full') || resumed.slot > room.maxPlayers ||
+        slotTaken(room, resumed.slot, resumed)) resumed.slot = 0;
     applyPlayerProfile(resumed, profileFromMessage(msg, resumed));
     resumed.micDelayMs = micDelayFromSettings(msg.settings, resumed.micDelayMs);
     resumed.microphoneCalibrationId = validMicrophoneCalibrationId(msg.microphoneCalibrationId) ??
@@ -2044,8 +2052,7 @@ function handleClientJoin(conn, msg) {
   const preferredSlotAvailable = view === 'full' && Number.isInteger(requestedSlot) &&
     requestedSlot > 0 &&
     requestedSlot <= room.maxPlayers &&
-    !room.inputs?.some(input=>input.local&&input.slot===requestedSlot) &&
-    ![...room.players.values()].some((candidate) => isLivePlayer(candidate) && Number(candidate.slot) === requestedSlot);
+    !slotTaken(room, requestedSlot);
   const slot = preferredSlotAvailable ? requestedSlot : 0;
 
   const playerId = randomId('p');
@@ -2825,10 +2832,7 @@ async function handleClientMessage(conn, msg) {
       conn.sendJson({ type: 'error', protocol: protocolVersion, code: 'player.slot_rate_limited', retryAfterMs });
       return;
     }
-    const occupied = [...room.players.values()].find((candidate) =>
-      requestedSlot > 0 && candidate.playerId !== player.playerId && isLivePlayer(candidate) && candidate.slot === requestedSlot
-    );
-    if (occupied || room.inputs?.some(input=>input.local&&input.slot===requestedSlot)) {
+    if (slotTaken(room, requestedSlot, player)) {
       conn.sendJson({ type: 'error', protocol: protocolVersion, code: 'player.slot_taken' });
       return;
     }
@@ -2856,10 +2860,7 @@ async function handleClientMessage(conn, msg) {
       conn.sendJson({ type: 'error', protocol: protocolVersion, code: 'player.slot_rate_limited', retryAfterMs });
       return;
     }
-    const occupied = [...room.players.values()].find((candidate) =>
-      requestedSlot > 0 && candidate.playerId !== player.playerId && isLivePlayer(candidate) && candidate.slot === requestedSlot
-    );
-    if (occupied || room.inputs?.some(input=>input.local&&input.slot===requestedSlot)) {
+    if (slotTaken(room, requestedSlot, player)) {
       conn.sendJson({ type: 'error', protocol: protocolVersion, code: 'player.slot_taken' });
       return;
     }
