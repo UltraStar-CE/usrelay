@@ -720,12 +720,16 @@ function resumeRoom(hostConn, hello, webApp, companionViews) {
     room.host.close();
   }
   attachHostToRoom(hostConn, room, hostToken);
-  room.capabilities = Array.isArray(hello.capabilities) ? hello.capabilities : room.capabilities;
+  // Legacy resumes inherit transport settings, but wide slots need a fresh opt-in.
+  room.capabilities = Array.isArray(hello.capabilities) ? hello.capabilities
+    : room.capabilities.filter(capability => capability !== 'wideMicSlotsV1');
   const slotLimit = phoneMicSlotLimit(room);
+  const releasedPlayers = [];
   for (const player of room.players.values()) {
     if (player.slot > slotLimit) {
       markSlotSwitch(player, 0);
       player.slot = 0;
+      releasedPlayers.push(player);
     }
   }
   room.inputs = room.inputs?.filter(input => input.local || input.slot <= slotLimit);
@@ -760,6 +764,8 @@ function resumeRoom(hostConn, hello, webApp, companionViews) {
     hostConn.sendJson(playerAssignedMessage(room, player, { type: 'player.joined', resumed: true }));
   }
   sendRemotePlayersSnapshotToHost(room);
+  // An assignment event stops phone capture. The game snapshot only updates its displayed slot.
+  for (const player of releasedPlayers) player.conn?.sendJson(playerAssignedMessage(room, player));
   broadcastPlayers(room, {type:'host.resumed',protocol:protocolVersion,
     roomId:room.roomId,displayCode:room.displayCode,managedCompanionRolesV1:managedCompanionRoles(room),
     maxPhoneMicSlots:slotLimit});
