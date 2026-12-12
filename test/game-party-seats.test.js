@@ -106,7 +106,13 @@ test('wide phone mic slots negotiate at handshake and keep the assigned lane dur
     assert.equal(snapshot.players.find(player => player.playerId === identity.playerId).slot, 24);
   });
 
-test('resuming with a legacy host releases only mic slots over twelve', {timeout:10000}, async t => {
+test('resuming with a legacy host releases only mic slots over twelve', {timeout:10000},
+  t => checkLegacyResume(t, {capabilities:['rawPcmV1']}));
+
+test('resuming without capabilities releases wide mic slots', {timeout:10000},
+  t => checkLegacyResume(t, {}));
+
+async function checkLegacyResume(t, hello) {
   const {open, createRoom, phone} = await startRelay(t);
   const {host, room} = await createRoom({maxPlayers:24, capabilities:['rawPcmV1','wideMicSlotsV1']});
   const wide = await phone(room, 'Wide mic', 24);
@@ -117,8 +123,8 @@ test('resuming with a legacy host releases only mic slots over twelve', {timeout
   host.socket.close();
   await wide.client.read('host.disconnected');
   const resumed = await open('host');
-  resumed.send({type:'host.hello', roomId:room.roomId, hostToken:room.hostToken, maxPlayers:24,
-    capabilities:['rawPcmV1']});
+  resumed.send({type:'host.hello', roomId:room.roomId, hostToken:room.hostToken, maxPlayers:24, ...hello});
+  assert.equal((await resumed.read('room.resumed')).maxPhoneMicSlots, 12);
   const ready = await wide.client.read('host.resumed');
   assert.equal(ready.maxPhoneMicSlots, 12);
   const events = wide.client.messages.slice(0, wide.client.messages.indexOf(ready));
@@ -130,7 +136,7 @@ test('resuming with a legacy host releases only mic slots over twelve', {timeout
   const {players} = await resumed.read('remote.players.snapshot');
   assert.equal(players.find(player => player.playerId===wide.identity.playerId).slot, 0);
   assert.equal(players.find(player => player.playerId===legacy.identity.playerId).slot, 12);
-});
+}
 
 test('a mixed-view draft supports optional mics, a late spectator, and desktop organizer transfer',{timeout:10000},async t=>{
   const {open,createRoom,phone} = await startRelay(t);

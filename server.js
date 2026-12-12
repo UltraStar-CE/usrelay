@@ -720,7 +720,9 @@ function resumeRoom(hostConn, hello, webApp, companionViews) {
     room.host.close();
   }
   attachHostToRoom(hostConn, room, hostToken);
-  room.capabilities = Array.isArray(hello.capabilities) ? hello.capabilities : room.capabilities;
+  // Legacy resumes inherit transport settings, but wide slots need a fresh opt-in.
+  room.capabilities = Array.isArray(hello.capabilities) ? hello.capabilities
+    : room.capabilities.filter(capability => capability !== 'wideMicSlotsV1');
   const slotLimit = phoneMicSlotLimit(room);
   const releasedPlayers = [];
   for (const player of room.players.values()) {
