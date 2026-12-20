@@ -242,3 +242,38 @@ test('one late clock sample does not seek, sustained drift recovers', () => {
   h.tick(250); h.sync();
   assert.deepEqual(h.seeks, [10.75]);
 });
+
+test('the middle K step mixes both tracks and releases the partner at zero or stop', async () => {
+  const {context:c,state}=harness();
+  const partners=[];
+  state.currentSongMessage={songSeq:1,audioSource:'instrumental',vocalsPercent:43};
+  const main=Object.assign(new EventTarget(),{volume:1,readyState:4,paused:false,currentTime:10,playbackRate:1});
+  const controller=new AbortController();
+  Object.assign(c,{URL,location:{href:'https://example.test/'},Audio:class extends EventTarget {
+    constructor(){super();partners.push(this);}
+    readyState=4;paused=true;currentTime=0;playbackRate=1;
+    load(){}
+    removeAttribute(){this.src='';}
+    pause(){this.paused=true;}
+    async play(){this.paused=false;}
+  }});
+  c.setupDeviceMusicMix(main,'/api/game-audio?songId=7&songSeq=1&audioSource=instrumental',
+    'instrumental',controller.signal);
+  const partner=partners[0];
+  assert.match(partner.src,/songId=7&songSeq=1&audioSource=audio/);
+  partner.dispatchEvent(new Event('canplay'));
+  assert.equal(partner.currentTime,10);
+  partner.dispatchEvent(new Event('seeked'));
+  partner.dispatchEvent(new Event('playing'));
+  assert.ok(Math.abs(partner.volume-0.43)<1e-6);
+  assert.ok(Math.abs(main.volume-0.57)<1e-6);
+  main.paused=true; main.dispatchEvent(new Event('pause'));
+  assert.equal(partner.paused,true);
+  state.currentSongMessage.vocalsPercent=0; state.deviceMusicMix.update();
+  assert.equal(main.volume,1);
+  assert.equal(partner.src,'');
+  state.currentSongMessage.vocalsPercent=43; state.deviceMusicMix.update();
+  controller.abort();
+  assert.equal(partners[1].src,'');
+  assert.equal(state.deviceMusicMix,null);
+});

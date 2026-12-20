@@ -296,8 +296,11 @@ the window opens, cheers arrive, eligibility changes, or support expires.
 During playback, the game can include `audioSource` (`audio` or `instrumental`)
 in `song.started` and `score.snapshot`. A change within one performance
 switches the file at the current song position. It does not restart the
-performance or change microphone timing. When the game mixes both tracks,
-the phone plays the dominant track.
+performance or change microphone timing. For songs with both tracks, `vocalsPercent`
+sets the original track gain from 0 to 100 percent, with the remainder
+going to the instrumental. Only a partial mix permits requesting both
+tracks. If the second decoder is unavailable or the field is missing,
+play the dominant track indicated by `audioSource`.
 
 For this mode, the phone supplies `songSeq` and `audioSource` to
 `/api/game-audio` alongside the usual room and song IDs. The relay forwards

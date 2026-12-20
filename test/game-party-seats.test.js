@@ -75,8 +75,16 @@ test('phone audio follows the active game source on late join and rejects stale 
     assert.equal(req.audioSource,'instrumental');
     host.send({type:'song.preview.error',requestId:req.requestId});
     assert.equal((await pending).status,404);
+    host.send({type:'score.snapshot',songSeq:8,players:[],audioSource:'instrumental',vocalsPercent:43});
+    const {client:late}=await phone(room,'Second listener',0,'radio');
+    assert.equal((await late.read('song.started')).vocalsPercent,43);
+    assert.equal((await fetch(url.replace('songId=11','songId=12')+'&songSeq=8&audioSource=audio')).status,404);
+    const companion=fetch(url+'&songSeq=8&audioSource=audio');
+    const original=await host.read('song.preview.request',m=>m.audioSource==='audio');
+    host.send({type:'song.preview.error',requestId:original.requestId});
+    assert.equal((await companion).status,404);
     const legacy=fetch(url);
-    const fallback=await host.read('song.preview.request',m=>m.requestId!==req.requestId);
+    const fallback=await host.read('song.preview.request',m=>m.requestId!==req.requestId&&m.requestId!==original.requestId);
     assert.equal(fallback.audioSource,undefined);
     host.send({type:'song.preview.error',requestId:fallback.requestId});
     assert.equal((await legacy).status,404);
