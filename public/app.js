@@ -3958,11 +3958,23 @@ function updateMusicSource(message) {
   if (state.gameState === 'singing') maybeStartDeviceMusic(song);
 }
 
-// Decode a bounded pair only on the first partial mix. Both channels start
+// Firefox requires a real user gesture to start Web Audio. Keep that
+// permission across songs, independent of the microphone's AudioContext.
+let musicContext;
+function unlockMusicContext() {
+  if (!state.settings.playMusicOnDevice || typeof AudioContext === 'undefined') return;
+  try {
+    musicContext ??= new AudioContext({sampleRate:32000});
+    const context = musicContext;
+    if (context.state === 'suspended') context.resume().catch(() => {});
+  } catch { /* Streaming playback remains available. */ }
+}
+
+// Decode a bounded pair only for songs with an instrumental. Both channels start
 // on the same render frame. K then only changes gain, never the stream URL.
 function sharedMusicMix(main, url, source, signal, fallback) {
   const songSeq = state.songSeq;
-  let ctx, gains, buffers, voices, origin, offset, rate, failed = false;
+  let ctx, gains, buffers, voices, origin, offset, failed = false;
   const percent = () => state.currentSongMessage?.vocalsPercent;
   function pinnedSource() {
     return ctx && !failed && state.songSeq === songSeq && Number.isInteger(percent()) ? source : '';
@@ -3973,8 +3985,10 @@ function sharedMusicMix(main, url, source, signal, fallback) {
   }
   function release() {
     stop();
+    for (const gain of gains || []) gain.disconnect();
     buffers = gains = null;
-    ctx?.close().catch(() => {});
+    if (ctx && ctx !== musicContext) ctx.close().catch(() => {});
+    else if (ctx?.state === 'running') ctx.suspend().catch(() => {});
     ctx = null;
     main.volume = 1;
   }
@@ -3987,8 +4001,9 @@ function sharedMusicMix(main, url, source, signal, fallback) {
   }
   function volume() {
     const v = percent() / 100;
-    gains[0].gain.setTargetAtTime(v, ctx.currentTime, 0.008);
-    gains[1].gain.setTargetAtTime(1 - v, ctx.currentTime, 0.008);
+    const now = ctx.currentTime;
+    gains[0].gain.setTargetAtTime(v, now, 0.008);
+    gains[1].gain.setTargetAtTime(1 - v, now, 0.008);
   }
   function align() {
     if (!buffers) return;
@@ -3998,26 +4013,21 @@ function sharedMusicMix(main, url, source, signal, fallback) {
     const pos = main.currentTime;
     if (buffers.some(b => pos >= b.duration)) { fail(); return; }
     if (voices) {
-      offset += (now - origin) * rate;
-      origin = now;
-      if (Math.abs(offset - pos) > 0.15) stop();
+      // BufferSource playbackRate changes pitch. Leave both at 1x and
+      // re-anchor only after a real discontinuity, not every clock trim.
+      if (Math.abs(offset + now - origin - pos) > 0.15) stop();
     }
     if (!voices) {
       origin = now + 0.025;
-      rate = main.playbackRate;
-      offset = pos + 0.025 * rate;
+      offset = pos + 0.025;
       voices = buffers.map((buffer,i) => {
         const node = ctx.createBufferSource();
         node.buffer = buffer;
         node.connect(gains[i]);
-        node.playbackRate.value = rate;
         node.start(origin, offset);
         return node;
       });
       main.volume = 0;
-    } else if (rate !== main.playbackRate) {
-      rate = main.playbackRate;
-      for (const node of voices) node.playbackRate.setValueAtTime(rate, now);
     }
   }
   async function load(kind) {
@@ -4035,7 +4045,7 @@ function sharedMusicMix(main, url, source, signal, fallback) {
   }
   async function prepare() {
     try {
-      ctx = new AudioContext({sampleRate:32000});
+      ctx = musicContext || new AudioContext({sampleRate:32000});
       if (ctx.state !== 'running') {
         await Promise.race([ctx.resume(), new Promise(resolve => setTimeout(resolve, 750))]);
         if (!ctx || ctx.state !== 'running') { fail(); return; }
@@ -4060,7 +4070,8 @@ function sharedMusicMix(main, url, source, signal, fallback) {
       return false;
     }
     if (ctx) { if (gains) volume(); return true; }
-    if (percent() === 0 || percent() === 100) return false;
+    // Older relays only allow the alternate source during a partial mix.
+    if ((percent() === 0 || percent() === 100) && !state.currentSongMessage?.canPreloadMix) return false;
     if (!main.readyState) return true;
     if (!Number.isFinite(main.duration) || main.duration <= 0) return false;
     if (main.duration > 420 || typeof AudioContext === 'undefined') return false;
@@ -5238,6 +5249,7 @@ function reconcileDeviceMusic() {
 
 function activateDeviceMusic(reason = '') {
   if (!state.settings.playMusicOnDevice) return;
+  unlockMusicContext();
   state.deviceMusicBlocked = false;
   if (!state.deviceMusicAudio) setDeviceMusicStatus('Device music enabled. Waiting for game audio.');
   if (state.deviceMusicAudio) {
@@ -7247,11 +7259,18 @@ for (const [input, key] of [
     state.settings[key] = input.checked;
     persistSettings();
     if (key === 'playMusicOnDevice') {
-      if (!state.settings.playMusicOnDevice) stopDeviceMusic('Device music is off.');
+      if (!state.settings.playMusicOnDevice) {
+        stopDeviceMusic('Device music is off.');
+        musicContext?.close().catch(() => {});
+        musicContext = null;
+      }
       else activateDeviceMusic('setting');
     }
   });
 }
+
+// Restored Radio preferences can already be enabled when joining a room.
+document.addEventListener('click', unlockMusicContext, {capture:true});
 
 function setTargetDriftMs(value) {
   state.settings.targetDriftMs = clampDelayMs(value);

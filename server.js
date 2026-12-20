@@ -1802,6 +1802,7 @@ function handleHostMessage(conn, msg) {
     room.lastContinuousState = { ...msg, protocol: protocolVersion };
   } else if (msg.type === 'song.started') {
     if (conn === room.host) reconcileReactionSong(room, true, msg.songSeq);
+    msg = { ...msg, canPreloadMix:true };
     room.lastSongStarted = { ...msg, protocol: protocolVersion };
     room.lastSongLyrics = null;
   } else if (msg.type === 'score.snapshot' && room.lastSongStarted &&
@@ -3453,8 +3454,8 @@ const server = http.createServer((req, res) => {
     const source = url.searchParams.get('audioSource');
     const songSeq = Number(url.searchParams.get('songSeq'));
     const current = room.lastSongStarted;
-    const mixing = Number.isInteger(current?.vocalsPercent) && current.vocalsPercent > 0 &&
-      current.vocalsPercent < 100 && current.songId === songId;
+    const mixing = Number.isInteger(current?.vocalsPercent) && current.vocalsPercent >= 0 &&
+      current.vocalsPercent <= 100 && current.songId === songId;
     if (source && (purpose !== 'game-audio' || !Number.isSafeInteger(songSeq) || songSeq <= 0 ||
         !room.lastSongStarted || room.lastSongStarted.songSeq !== songSeq ||
         !['audio','instrumental'].includes(source) || (!mixing && source !== current.audioSource))) {

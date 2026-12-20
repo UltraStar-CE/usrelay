@@ -83,8 +83,15 @@ test('phone audio follows the active game source on late join and rejects stale 
     const original=await host.read('song.preview.request',m=>m.audioSource==='audio');
     host.send({type:'song.preview.error',requestId:original.requestId});
     assert.equal((await companion).status,404);
+    host.send({type:'score.snapshot',songSeq:8,players:[],audioSource:'audio',vocalsPercent:100});
+    const {client:joining}=await phone(room,'Preload',0,'radio');
+    assert.equal((await joining.read('song.started')).canPreloadMix,true);
+    const preload=fetch(url+'&songSeq=8&audioSource=instrumental');
+    const alt=await host.read('song.preview.request',m=>m.audioSource==='instrumental'&&m.requestId!==req.requestId);
+    host.send({type:'song.preview.error',requestId:alt.requestId});
+    assert.equal((await preload).status,404);
     const legacy=fetch(url);
-    const fallback=await host.read('song.preview.request',m=>m.requestId!==req.requestId&&m.requestId!==original.requestId);
+    const fallback=await host.read('song.preview.request',m=>m.requestId!==req.requestId&&m.requestId!==original.requestId&&m.requestId!==alt.requestId);
     assert.equal(fallback.audioSource,undefined);
     host.send({type:'song.preview.error',requestId:fallback.requestId});
     assert.equal((await legacy).status,404);

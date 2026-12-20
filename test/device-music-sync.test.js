@@ -331,7 +331,7 @@ test('a decoded K pair shares one render frame and survives gain-only switches',
       createGain(){
         const gain = {setTargetAtTime(v){this.value=v;}};
         gains.push(gain);
-        return {gain,connect(){}};
+        return {gain,connect(){},disconnect(){}};
       }
       createBufferSource(){
         return {connect(){},playbackRate:{},start(...args){starts.push(args);},stop(){stopped++;}};
@@ -350,6 +350,8 @@ test('a decoded K pair shares one render frame and survives gain-only switches',
   assert.equal(main.volume,1);
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(main.volume,0);
+  main.playbackRate = 1.06;
+  state.deviceMusicMix.align();
   for (const percent of [43,0,100,43]) {
     set(percent);
     assert.deepEqual(gains.map(g=>g.value),[percent/100,1-percent/100]);
