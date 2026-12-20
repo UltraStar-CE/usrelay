@@ -1295,23 +1295,33 @@ function resetMicBoostCapture() {
 }
 
 async function applyWakeLock() {
-  if (!('wakeLock' in navigator)) return;
+  state.wakeLockUnsupported = !navigator.wakeLock;
+  if (state.wakeLockUnsupported || state.wakeLockPending) return;
   try {
     if (!state.settings.wakeLock || document.visibilityState !== 'visible') {
       if (state.wakeLockHandle) {
-        await state.wakeLockHandle.release();
+        const handle = state.wakeLockHandle;
         state.wakeLockHandle = null;
+        await handle.release();
       }
       return;
     }
     if (!state.wakeLockHandle) {
-      state.wakeLockHandle = await navigator.wakeLock.request('screen');
-      state.wakeLockHandle.addEventListener('release', () => {
-        state.wakeLockHandle = null;
+      state.wakeLockPending = true;
+      const handle = await navigator.wakeLock.request('screen');
+      if (!state.settings.wakeLock || document.visibilityState !== 'visible') {
+        await handle.release();
+        return;
+      }
+      state.wakeLockHandle = handle;
+      handle.addEventListener('release', () => {
+        if (state.wakeLockHandle === handle) state.wakeLockHandle = null;
       });
     }
   } catch {
-    state.wakeLockHandle = null;
+    // Radio shows the actual lock state even if the browser denied the request.
+  } finally {
+    state.wakeLockPending = false;
   }
 }
 
@@ -5434,7 +5444,7 @@ const savedSingers = createSavedSingers({document, storage:localStorage, state:(
 const radioDisplay = radioView ? createRadioDisplay({document,state:()=>state,
   position:()=>Math.round((currentSongPositionSec() || 0)*1000000),progress:()=>currentSongProgressSnapshot().progress,
   renderLyrics:renderLyricsInto,control:sendControl,
-  music:()=>{if(!playMusicOnDeviceInput.checked)playMusicOnDeviceInput.click();else activateDeviceMusic('radio');},
+  music:()=>{if(playMusicOnDeviceInput.checked && state.deviceMusicBlocked)activateDeviceMusic('radio');else playMusicOnDeviceInput.click();},
   wake:()=>wakeLockInput.click()}) : null;
 if (radioView) {
   document.body.classList.add('radio-view');

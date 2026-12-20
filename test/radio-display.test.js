@@ -60,3 +60,36 @@ test('radio transport controls follow controller role, game phase, and native ca
   assert.equal(elements.get('radioPause').hidden,true);
   assert.equal(elements.get('radioNext').hidden,true);
 });
+
+test('radio shows music, actual screen lock and game scores including empty rounds', () => {
+  const elements = new Map();
+  const document = {getElementById(id) {
+    if (!elements.has(id)) elements.set(id, {children:[], textContent:'', addEventListener(_,fn){this.click=fn;}});
+    return elements.get(id);
+  }};
+  const current = {settings:{}, gameState:'singing'};
+  const display = createRadioDisplay({document, state:()=>current, position:()=>0, progress:()=>0,
+    renderLyrics(){}, control(){}, music(){current.settings.playMusicOnDevice=true;},
+    wake(){current.settings.wakeLock=true;}});
+  display.render();
+  const status = elements.get('radioPlayback');
+  assert.match(status.textContent, /Music off/);
+  elements.get('radioMusic').click();
+  elements.get('radioWake').click();
+  elements.get('radioShowScores').checked=true;
+  display.render();
+  assert.match(status.textContent, /waiting for playback.*did not keep/);
+  assert.equal(elements.get('radioScores').textContent,'No player scores yet');
+  current.scoreSnapshot={players:[{name:'Ada',scoreTotal:2300}]};
+  current.wakeLockHandle={};
+  current.deviceMusicAudio={paused:false,readyState:4};
+  display.render();
+  assert.match(status.textContent,/Music playing.*Screen kept awake/);
+  assert.equal(elements.get('radioScores').textContent,'Ada: 2300');
+  current.wakeLockHandle=null;
+  current.wakeLockUnsupported=true;
+  current.deviceMusicAudio.readyState=2;
+  display.render();
+  assert.match(status.textContent,/Buffering.*unavailable/);
+  assert.equal(elements.get('radioWake').disabled,true);
+});
