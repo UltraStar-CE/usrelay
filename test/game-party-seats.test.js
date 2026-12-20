@@ -829,3 +829,28 @@ test('Party reserves an offline mic through mode changes and capacity edits', {t
     playerId:identity.playerId, playerToken:identity.playerToken});
   assert.equal((await resumed.read('client.joined')).slot, 0);
 });
+
+test('phone audio follows the active game source on late join and rejects stale source requests',
+  {timeout:10000}, async t => {
+    const {createRoom,phone,port}=await startRelay(t);
+    const {host,room}=await createRoom();
+    host.send({type:'song.started',songSeq:8,songId:11,audioSource:'audio'});
+    host.send({type:'score.snapshot',songSeq:8,players:[],audioSource:'instrumental'});
+    host.send({type:'score.snapshot',songSeq:7,players:[],audioSource:'audio'});
+    const {client}=await phone(room,'Radio listener',0,'radio');
+    assert.equal((await client.read('song.started')).audioSource,'instrumental');
+    const url=`http://127.0.0.1:${port}/api/game-audio?roomId=${room.roomId}&songId=11`;
+    assert.equal((await fetch(url+'&songSeq=7&audioSource=instrumental')).status,404);
+    assert.equal((await fetch(url+'&songSeq=8&audioSource=audio')).status,404);
+    const pending=fetch(url+'&songSeq=8&audioSource=instrumental');
+    const req=await host.read('song.preview.request');
+    assert.equal(req.songSeq,8);
+    assert.equal(req.audioSource,'instrumental');
+    host.send({type:'song.preview.error',requestId:req.requestId});
+    assert.equal((await pending).status,404);
+    const legacy=fetch(url);
+    const fallback=await host.read('song.preview.request',m=>m.requestId!==req.requestId);
+    assert.equal(fallback.audioSource,undefined);
+    host.send({type:'song.preview.error',requestId:fallback.requestId});
+    assert.equal((await legacy).status,404);
+  });

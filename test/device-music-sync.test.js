@@ -184,3 +184,46 @@ test('manual output offset stays separate from microphone timing', () => {
   assert.equal(h.state.hostScoringStartUs, 111000);
   assert.equal(h.state.settings.micDelayMs, 80);
 });
+
+test('K changes the phone stream once per switch without restarting the song clock', async () => {
+  const {context:c,state}=harness();
+  state.currentSongMessage = {songId:7,songSeq:1,audioSource:'audio'};
+  state.roomId='room';
+  state.deviceMusicAudio=null;
+  Object.assign(c,{
+    radioDisplay:null,deviceMusicDecoderTimeoutMs:3500,setTimeout(){},isDeviceMusicErrorStatus:()=>false,
+    probeDeviceMusicMedia:async()=>null,
+    Audio:class extends EventTarget {
+      readyState=0;
+      pause(){this.paused=true;}
+      removeAttribute(){this.src='';}
+      load(){}
+    }
+  });
+  vm.runInContext([
+    section('function stopDeviceMusic(', 'function pauseDeviceMusicBuffered('),
+    section('function findSongForDeviceMusic(', 'function deviceMusicTargetKey('),
+    section('function maybeStartDeviceMusic(', 'async function readDeviceMusicBlob('),
+    section('function deviceMusicFallbackExtensions(', 'async function probeDeviceMusicMedia('),
+    section('async function startDeviceMusic(', 'function reconcileDeviceMusic(')
+  ].join('\n'),c);
+  await c.startDeviceMusic(state.currentSongMessage);
+  const original=state.deviceMusicAudio;
+  assert.match(original.src,/songSeq=1&audioSource=audio&/);
+  c.updateMusicSource({songSeq:1,audioSource:'instrumental'});
+  const instrumental=state.deviceMusicAudio;
+  assert.equal(original.paused,true);
+  assert.match(instrumental.src,/songSeq=1&audioSource=instrumental&/);
+  c.updateMusicSource({songSeq:1,audioSource:'instrumental'});
+  c.updateMusicSource({songSeq:2,audioSource:'audio'});
+  c.updateMusicSource({songSeq:1});
+  assert.equal(state.deviceMusicAudio,instrumental);
+  state.gameState='paused';
+  c.updateMusicSource({songSeq:1,audioSource:'audio'});
+  assert.equal(state.deviceMusicAudio,instrumental);
+  state.gameState='singing';
+  c.maybeStartDeviceMusic(state.currentSongMessage);
+  assert.match(state.deviceMusicAudio.src,/audioSource=audio&/);
+  assert.equal(state.hostSongStartUs,1000000);
+  assert.equal(state.songSeq,1);
+});

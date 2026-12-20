@@ -1808,6 +1808,11 @@ function handleHostMessage(conn, msg) {
     if (conn === room.host) reconcileReactionSong(room, true, msg.songSeq);
     room.lastSongStarted = { ...msg, protocol: protocolVersion };
     room.lastSongLyrics = null;
+  } else if (msg.type === 'score.snapshot' && room.lastSongStarted &&
+             msg.songSeq === room.lastSongStarted.songSeq &&
+             ['audio','instrumental'].includes(msg.audioSource)) {
+    // Late joiners need the current mix, without replacing the song clock.
+    room.lastSongStarted.audioSource = msg.audioSource;
   } else if (msg.type === 'song.lyrics') {
     room.lastSongLyrics = { ...msg, protocol: protocolVersion };
   } else if (msg.type === 'song.ended') {
@@ -3448,6 +3453,15 @@ const server = http.createServer((req, res) => {
       return;
     }
 
+    const source = url.searchParams.get('audioSource');
+    const songSeq = Number(url.searchParams.get('songSeq'));
+    if (source && (purpose !== 'game-audio' || !Number.isSafeInteger(songSeq) || songSeq <= 0 ||
+        !room.lastSongStarted || room.lastSongStarted.songSeq !== songSeq ||
+        !['audio','instrumental'].includes(source) || source !== room.lastSongStarted.audioSource)) {
+      res.writeHead(404, { 'cache-control': 'no-store' });
+      res.end();
+      return;
+    }
     const requestId = randomId('preview');
     const timer = setTimeout(() => endPreviewRequest(requestId), previewTimeoutMs);
     previewRequests.set(requestId, {
@@ -3475,6 +3489,7 @@ const server = http.createServer((req, res) => {
       title,
       startSec,
       purpose,
+      ...(source ? {audioSource:source, songSeq} : {}),
       formatHint: mediaExtensionHint,
       rangeStart: byteRange?.start ?? null,
       rangeEnd: byteRange?.end ?? null
