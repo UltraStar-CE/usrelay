@@ -3796,6 +3796,7 @@ function stopDeviceMusic(status = 'Device music is off.') {
   state.deviceMusicSubscription?.abort();
   state.deviceMusicSubscription = null;
   state.deviceMusicDriftSince = null;
+  state.deviceMusicSoftSince = null;
   if (state.deviceMusicTimer) {
     clearTimeout(state.deviceMusicTimer);
     state.deviceMusicTimer = null;
@@ -3936,7 +3937,7 @@ function deviceMusicTargetKey() {
   if (state.gameState === 'song_select') {
     return `select:${Number(state.songSelect?.selectedSongId ?? -1)}`;
   }
-  const source = activeMusicSource();
+  const source = state.deviceMusicMix?.pinnedSource?.() || activeMusicSource();
   return `song:${Number(state.songSeq || 0)}${source ? ':' + source : ''}`;
 }
 
@@ -3947,12 +3948,295 @@ function activeMusicSource() {
 }
 
 function updateMusicSource(message) {
-  if (!state.currentSongMessage || message.songSeq !== state.songSeq ||
-      message.songSeq !== state.currentSongMessage.songSeq ||
-      !['audio','instrumental'].includes(message.audioSource) ||
-      message.audioSource === state.currentSongMessage.audioSource) return;
-  state.currentSongMessage.audioSource = message.audioSource;
-  if (state.gameState === 'singing') maybeStartDeviceMusic(state.currentSongMessage);
+  const song = state.currentSongMessage;
+  if (!song || message.songSeq !== state.songSeq || message.songSeq !== song.songSeq ||
+      !['audio','instrumental'].includes(message.audioSource)) return;
+  if (message.audioSource === song.audioSource && message.vocalsPercent === song.vocalsPercent) return;
+  song.audioSource = message.audioSource;
+  song.vocalsPercent = message.vocalsPercent;
+  state.deviceMusicMix?.update();
+  if (state.gameState === 'singing') maybeStartDeviceMusic(song);
+}
+
+// Firefox requires a real user gesture to start Web Audio. Keep that
+// permission across songs, independent of the microphone's AudioContext.
+let musicContext;
+function unlockMusicContext() {
+  if (!state.settings.playMusicOnDevice || typeof AudioContext === 'undefined') return;
+  try {
+    musicContext ??= new AudioContext({sampleRate:32000});
+    const context = musicContext;
+    if (context.state === 'suspended') context.resume().then(() => {
+      state.deviceMusicMix?.align();
+    }).catch(() => {});
+  } catch { /* Streaming playback remains available. */ }
+}
+
+// Prepare both files independently of Firefox's user activation requirement.
+// Only the partial setting needs two voices on the same render frame.
+function sharedMusicMix(main, url, source, signal, refresh) {
+  const songSeq = state.songSeq;
+  let ctx, gains, buffers, voices, origin, offset, failed = false;
+  const percent = () => state.currentSongMessage?.vocalsPercent;
+  const partial = () => percent() > 0 && percent() < 100;
+  let alternateUrl;
+  function waiting() {
+    return !!ctx && !failed && ctx.state === 'suspended';
+  }
+  function stop() {
+    for (const {node} of voices || []) node.stop();
+    voices = null;
+  }
+  function release() {
+    stop();
+    for (const gain of gains || []) gain.disconnect();
+    buffers = gains = null;
+    if (alternateUrl) URL.revokeObjectURL(alternateUrl);
+    alternateUrl = null;
+    if (ctx?.state === 'running') ctx.suspend().catch(() => {});
+    ctx = null;
+    main.volume = 1;
+  }
+  function fail(error) {
+    if (failed || signal.aborted) return;
+    failed = true;
+    console.warn('Using streaming audio for this mix:', error.name);
+    release();
+    refresh();
+  }
+  function volume() {
+    const v = percent() / 100;
+    const now = ctx.currentTime;
+    gains[0].gain.setTargetAtTime(v, now, 0.008);
+    gains[1].gain.setTargetAtTime(1 - v, now, 0.008);
+  }
+  // The muted media element is only a fallback. Its playhead can move
+  // independently of the two audible sources, especially after rate trims.
+  let driftSince = null, direction = 0;
+  function latency() {
+    const delay = ctx.outputLatency;
+    return Number.isFinite(delay) && delay > 0 && delay < 1 ? delay : 0;
+  }
+  function position() {
+    return voices ? offset + ctx.currentTime - origin - latency() : null;
+  }
+  function align() {
+    if (!buffers) return;
+    if (!partial() || main.paused || main.ended || ctx.state !== 'running') {
+      if (voices) { stop(); main.volume = 1; }
+      return;
+    }
+    const now = ctx.currentTime;
+    const target = desiredDeviceMusicPositionSec();
+    if (target == null) return;
+    if (voices) {
+      const error = target - position();
+      if (Math.abs(error) < 0.030 || Math.sign(error) !== direction) driftSince = null;
+      direction = Math.sign(error);
+      if (Math.abs(error) < 0.030) return;
+      driftSince ??= now;
+      if (now - driftSince < (Math.abs(error) > 0.15 ? 0.20 : 1)) return;
+    } else if (main.seeking || main.readyState < 3) return;
+    driftSince = null;
+    // Schedule both stems together and overlap the previous pair for 15 ms.
+    // Keep playback at 1x so clock corrections cannot bend the pitch.
+    origin = now + 0.025;
+    offset = target + latency() + 0.025;
+    if (buffers.some(b => offset >= b.duration)) { fail(new RangeError()); return; }
+    const previous = voices;
+    voices = buffers.map((buffer,i) => {
+      const node = ctx.createBufferSource();
+      node.buffer = buffer;
+      const fade = ctx.createGain();
+      node.connect(fade);
+      fade.connect(gains[i]);
+      if (previous) {
+        fade.gain.setValueAtTime(0, origin);
+        fade.gain.linearRampToValueAtTime(1, origin + 0.015);
+      }
+      node.onended = () => fade.disconnect();
+      node.start(origin, offset);
+      return {node, fade};
+    });
+    if (previous) {
+      for (const {node, fade} of previous) {
+        fade.gain.setValueAtTime(1, origin);
+        fade.gain.linearRampToValueAtTime(0, origin + 0.015);
+        node.stop(origin + 0.015);
+      }
+    }
+    main.volume = 0;
+  }
+  async function load(kind) {
+    const path = new URL(url, location.href);
+    path.searchParams.set('audioSource', kind);
+    const response = await fetch(path, {signal});
+    const bytes = Number(response.headers.get('content-length'));
+    if (!response.ok || !(bytes > 0 && bytes <= 24 * 1024 * 1024)) {
+      response.body?.cancel();
+      throw Error('Unsupported mix size');
+    }
+    const data = await response.arrayBuffer();
+    if (!ctx || signal.aborted) return;
+    if (kind !== source && typeof URL.createObjectURL === 'function' && typeof Blob !== 'undefined') {
+      alternateUrl = URL.createObjectURL(new Blob([data], {type:response.headers.get('content-type') || ''}));
+    }
+    return ctx.decodeAudioData(data);
+  }
+  async function prepare() {
+    try {
+      musicContext ??= new AudioContext({sampleRate:32000});
+      ctx = musicContext;
+      // A suspended context can decode. A later real tap resumes this same
+      // context, even if it comes long after the metadata event.
+      if (waiting()) ctx.resume().then(() => {
+        if (!signal.aborted) refresh();
+      }).catch(() => {});
+      const pair = await Promise.all(['audio','instrumental'].map(load));
+      if (signal.aborted || !ctx) return;
+      buffers = pair;
+      gains = pair.map(() => {
+        const gain = ctx.createGain();
+        gain.gain.value = 0;
+        gain.connect(ctx.destination);
+        return gain;
+      });
+      volume();
+      refresh();
+    } catch (error) { fail(error); }
+  }
+  function update() {
+    if (failed) return false;
+    if (!Number.isInteger(percent())) {
+      if (voices) { stop(); main.volume = 1; }
+      return false;
+    }
+    if (ctx) { if (gains) volume(); return true; }
+    // Older relays only allow the alternate source during a partial mix.
+    if ((percent() === 0 || percent() === 100) && !state.currentSongMessage?.canPreloadMix) return false;
+    if (!main.readyState) return true;
+    if (!Number.isFinite(main.duration) || main.duration <= 0) return false;
+    if (main.duration > 420 || typeof AudioContext === 'undefined') return false;
+    prepare();
+    return !failed;
+  }
+  signal.addEventListener('abort', release, {once:true});
+  return {update, align, position, waiting, alternate:() => alternateUrl};
+}
+
+// Keep the dominant track audible until its partner can play in sync.
+// Older hosts and endpoints (0/100) only need one decoder.
+function setupDeviceMusicMix(main, url, source, signal) {
+  const seq = state.songSeq;
+  let other, gain, failed = false, lastSeekMs, mixing;
+  function pinnedSource() {
+    const song = state.currentSongMessage;
+    return !failed && source && seq === state.songSeq && song?.canPreloadMix &&
+      Number.isInteger(song.vocalsPercent) ? source : '';
+  }
+  function release() {
+    if (!other) return;
+    main.volume = 1;
+    const old = other;
+    other = null;
+    old.pause();
+    old.removeAttribute('src');
+    old.load();
+  }
+  function align() {
+    shared?.align();
+    const mixed = shared?.position() != null;
+    if (mixed && other && other.volume !== 0) other.volume = 0;
+    if (!other || other.readyState < 1 || other.seeking) return;
+    if (main.paused || main.ended || main.seeking || main.readyState < 3) {
+      other.pause();
+      return;
+    }
+    const error = main.currentTime - other.currentTime;
+    const distance = Math.abs(error);
+    // A mobile decoder can take longer to start than the old seek threshold.
+    // Let it play muted and catch up instead of resetting it on every tick.
+    if (distance > (mixing && gain === 0 ? 0.25 : 0.045)) {
+      if (Number.isFinite(other.duration) && main.currentTime >= other.duration) { fail(); return; }
+      mixing = false;
+      if (!mixed && main.volume !== 1) main.volume = 1;
+      if (other.volume !== 0) other.volume = 0;
+      const now = performance.now();
+      if (lastSeekMs == null || (distance > 0.35 && now - lastSeekMs >= 2000)) {
+        lastSeekMs = now;
+        other.currentTime = main.currentTime;
+        return;
+      }
+    }
+    const limit = mixing ? 0.02 : 0.12;
+    const trim = distance < 0.005 ? 0 : Math.max(-limit, Math.min(limit, error * 2));
+    const rate = main.playbackRate + trim;
+    if (Math.abs(other.playbackRate - rate) > 0.002) other.playbackRate = rate;
+    if (other.paused) {
+      const pending = other;
+      other.play().catch(() => {
+        if (other === pending && !main.paused && !main.seeking && main.readyState >= 3) fail();
+      });
+    } else if (other.readyState >= 3 && (mixing || distance < 0.012)) {
+      mixing = true;
+      if (mixed) return;
+      if (main.volume !== gain) main.volume = gain;
+      if (other.volume !== 1 - gain) other.volume = 1 - gain;
+    }
+  }
+  function fail() {
+    failed = true;
+    release();
+    if (shared?.position() != null) main.volume = 0;
+    else if (source !== activeMusicSource()) maybeStartDeviceMusic(state.currentSongMessage);
+  }
+  function streamMix() {
+    const percent = state.currentSongMessage?.vocalsPercent;
+    if (failed || !source || !Number.isInteger(percent) ||
+        (!pinnedSource() && source !== activeMusicSource())) {
+      release();
+      return;
+    }
+    gain = (source === 'audio' ? percent : 100 - percent) / 100;
+    // At either endpoint only one native player is audible. Never clear the
+    // current src to change K. Keep it playing until its replacement is ready.
+    if (gain === 1) { release(); main.volume = 1; return; }
+    if (other) { align(); return; }
+    if (shared?.position() != null && !pinnedSource()) return;
+    const partner = new Audio();
+    other = partner;
+    lastSeekMs = null;
+    mixing = false;
+    // Some mobile browsers ignore per-element volume. Never play two
+    // full-volume tracks there.
+    partner.volume = 0;
+    if (partner.volume !== 0) { fail(); return; }
+    const path = new URL(url, location.href);
+    path.searchParams.set('audioSource', source === 'audio' ? 'instrumental' : 'audio');
+    for (const event of ['canplay','playing','seeked']) {
+      partner.addEventListener(event, () => { if (partner === other) align(); });
+    }
+    partner.addEventListener('waiting', () => { if (partner === other && shared?.position() == null) main.volume = 1; });
+    partner.addEventListener('error', () => { if (partner === other) fail(); });
+    partner.preload = 'auto';
+    partner.src = shared?.alternate() || path.href;
+    partner.load();
+  }
+  for (const event of ['pause','playing','waiting','seeking','seeked','ratechange','ended']) {
+    main.addEventListener(event, align, {signal});
+  }
+  signal.addEventListener('abort', () => { release(); state.deviceMusicMix = null; }, {once:true});
+  const shared = source && typeof AudioContext !== 'undefined'
+    ? sharedMusicMix(main, url, source, signal, align) : null;
+  function update() {
+    const preparing = shared?.update();
+    shared?.align();
+    if (!preparing || pinnedSource()) streamMix();
+    else if (other) release();
+  }
+  if (shared) main.addEventListener('loadedmetadata', update, {signal});
+  state.deviceMusicMix = {update, align, pinnedSource, position:shared?.position, waiting:shared?.waiting};
+  update();
 }
 
 function currentSongPositionSec(clientUs = clientNowUs()) {
@@ -4330,8 +4614,8 @@ function updateDeviceMusicDiagnostics(stateText = null) {
   const sampleClientUs = clientNowUs();
   const gamePosition = currentGameAudioPositionSec(sampleClientUs);
   const playbackTarget = gamePosition != null ? desiredDeviceMusicPositionSec(sampleClientUs) : null;
-  const audioPosition = estimateDeviceMusicPhonePositionSec(audio, sampleClientUs);
-  const phone = audioPosition;
+  const mixed = state.deviceMusicMix?.position?.();
+  const phone = mixed ?? estimateDeviceMusicPhonePositionSec(audio, sampleClientUs);
   const songDuration = activeSongDurationSec();
   const gameRemaining = gamePosition != null && songDuration != null ? songDuration - Math.max(0, gamePosition) : null;
   const phoneRemaining = phone != null && songDuration != null ? songDuration - Math.max(0, phone) : null;
@@ -4351,7 +4635,7 @@ function updateDeviceMusicDiagnostics(stateText = null) {
   deviceMusicPhonePositionValue.textContent = phoneRemaining == null ? (phone == null ? '--' : 'syncing') : formatRemainingPosition(phoneRemaining);
   deviceMusicTargetPositionValue.textContent = gameRemaining == null ? (gamePosition == null ? '--' : 'syncing') : formatRemainingPosition(gameRemaining);
   deviceMusicDriftValue.textContent = drift == null ? '--' : `${Math.round(drift * 1000)} ms`;
-  deviceMusicRateValue.textContent = audio ? `${Number(audio.playbackRate || 1).toFixed(5)}x` : '--';
+  deviceMusicRateValue.textContent = audio ? `${Number(mixed == null ? audio.playbackRate || 1 : 1).toFixed(5)}x` : '--';
   deviceMusicFileValue.textContent = state.deviceMusicFileLabel || '--';
   deviceMusicDownloadValue.textContent = deviceMusicDownloadLabel();
   deviceMusicReadyValue.textContent = deviceMusicReadyLabel(audio);
@@ -4406,6 +4690,11 @@ function syncDeviceMusicAudio(audio, force = false) {
   const canInitialSeek = state.deviceMusicInitialSeekPending && (force || !audio.paused || Math.abs(drift) > deviceMusicHardSeekThresholdSec);
   // A single late clock sample or decoder timestamp must not interrupt playback.
   const large = Math.abs(drift) > deviceMusicHardSeekThresholdSec;
+  if (large || Math.abs(drift) < 0.010 || Math.sign(drift) !== state.deviceMusicDriftSign) {
+    state.deviceMusicSoftSince = null;
+  } else {
+    state.deviceMusicSoftSince ??= sampleClientUs;
+  }
   if (!large || Math.sign(drift) !== state.deviceMusicDriftSign) {
     state.deviceMusicDriftSince = null;
   }
@@ -4427,11 +4716,18 @@ function syncDeviceMusicAudio(audio, force = false) {
   } else {
     if (large) return drift;
     resetDeviceMusicPositionAnchor(audio, sampleClientUs, phone);
-    // Keep the decoder at 1x for frame jitter. Once correcting, settle
-    // inside the smaller deadband before returning to normal speed.
-    const rate = audio.playbackRate === 1 && Math.abs(drift) < 0.010
-      ? 1 : deviceMusicPlaybackRateForDrift(drift);
-    if (rate === 1 ? audio.playbackRate !== 1 : Math.abs(audio.playbackRate - rate) >= 0.002) {
+    // Switching in and out of time stretching can itself interrupt output.
+    // Ignore short clock excursions, but recover a real slip immediately.
+    const sustained = state.deviceMusicSoftSince != null &&
+      sampleClientUs - state.deviceMusicSoftSince >= 1_500_000;
+    const correcting = audio.playbackRate !== 1 &&
+      Math.sign(audio.playbackRate - 1) === Math.sign(drift);
+    let rate = 1;
+    if (Math.abs(drift) >= 0.060) rate = deviceMusicPlaybackRateForDrift(drift);
+    else if ((sustained || correcting) && Math.abs(drift) > deviceMusicSoftSyncThresholdSec) {
+      rate += Math.sign(drift) * (Math.abs(drift) >= 0.030 ? 0.03 : 0.01);
+    }
+    if (rate === 1 ? audio.playbackRate !== 1 : Math.abs(audio.playbackRate - rate) >= 0.005) {
       audio.playbackRate = rate;
     }
   }
@@ -4448,7 +4744,11 @@ function startDeviceMusicSync(audio) {
   state.deviceMusicSyncTimer = setInterval(() => {
     if (state.deviceMusicAudio !== audio) return;
     if (!['singing', 'song_select'].includes(state.gameState)) return;
-    const drift = syncDeviceMusicAudio(audio, false);
+    let drift = syncDeviceMusicAudio(audio, false);
+    state.deviceMusicMix?.align();
+    const mixed = state.deviceMusicMix?.position?.();
+    const target = desiredDeviceMusicPositionSec();
+    if (mixed != null && target != null) drift = target - mixed;
     if (drift != null) {
       setDeviceMusicStatus(`Device music playing. Target drift ${Math.round(drift * 1000)} ms.`, 'state-playing');
     }
@@ -4820,6 +5120,7 @@ async function startDeviceMusic(message = {}, recoveryAttempt = 0, extensionAtte
       clearInterval(state.deviceMusicSyncTimer);
       state.deviceMusicSyncTimer = null;
     }
+    subscription.abort();
     state.deviceMusicAudio = null;
     state.deviceMusicObjectUrl = null;
     state.deviceMusicBlocked = false;
@@ -4851,6 +5152,7 @@ async function startDeviceMusic(message = {}, recoveryAttempt = 0, extensionAtte
       clearInterval(state.deviceMusicSyncTimer);
       state.deviceMusicSyncTimer = null;
     }
+    subscription.abort();
     state.deviceMusicAudio = null;
     state.deviceMusicObjectUrl = null;
     state.deviceMusicBlocked = false;
@@ -4935,6 +5237,7 @@ async function startDeviceMusic(message = {}, recoveryAttempt = 0, extensionAtte
       setDeviceMusicStatus('Device music decoder reset.', 'state-buffering');
     }
   });
+  if (source) setupDeviceMusicMix(audio, audioUrl, source, signal);
   audio.src = audioUrl;
   audio.load();
   tryPlayWhenReady();
@@ -5009,6 +5312,7 @@ function reconcileDeviceMusic() {
 
 function activateDeviceMusic(reason = '') {
   if (!state.settings.playMusicOnDevice) return;
+  unlockMusicContext();
   state.deviceMusicBlocked = false;
   if (!state.deviceMusicAudio) setDeviceMusicStatus('Device music enabled. Waiting for game audio.');
   if (state.deviceMusicAudio) {
@@ -7018,11 +7322,18 @@ for (const [input, key] of [
     state.settings[key] = input.checked;
     persistSettings();
     if (key === 'playMusicOnDevice') {
-      if (!state.settings.playMusicOnDevice) stopDeviceMusic('Device music is off.');
+      if (!state.settings.playMusicOnDevice) {
+        stopDeviceMusic('Device music is off.');
+        musicContext?.close().catch(() => {});
+        musicContext = null;
+      }
       else activateDeviceMusic('setting');
     }
   });
 }
+
+// Restored Radio preferences can already be enabled when joining a room.
+document.addEventListener('click', unlockMusicContext, {capture:true});
 
 function setTargetDriftMs(value) {
   state.settings.targetDriftMs = clampDelayMs(value);

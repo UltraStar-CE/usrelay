@@ -63,6 +63,7 @@ export function createRadioDisplay({document,state,position,progress,renderLyric
     const musicState = !enabled ? 'Music off' : current.deviceMusicStickyErrorText ||
       (current.deviceMusicBlocked ? 'Tap Start music to allow playback' :
        current.gameState === 'paused' ? 'Music paused' :
+       current.deviceMusicMix?.waiting?.() ? 'Tap the song title to enable vocal mixing' :
        !['singing','song_select'].includes(current.gameState) ? 'Music on, waiting for a song' :
        !audio || audio.paused ? 'Music on, waiting for playback' :
        audio.readyState < 3 ? 'Buffering music' : 'Music playing');
