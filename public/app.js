@@ -3793,6 +3793,9 @@ function stopDeviceMusic(status = 'Device music is off.') {
   // Invalidate first: pause/load events and pending play promises may fire while stopping.
   const audio = state.deviceMusicAudio;
   state.deviceMusicAudio = null;
+  state.deviceMusicSubscription?.abort();
+  state.deviceMusicSubscription = null;
+  state.deviceMusicDriftSince = null;
   if (state.deviceMusicTimer) {
     clearTimeout(state.deviceMusicTimer);
     state.deviceMusicTimer = null;
@@ -4401,7 +4404,14 @@ function syncDeviceMusicAudio(audio, force = false) {
   if (phone == null) return null;
   const drift = desired - phone;
   const canInitialSeek = state.deviceMusicInitialSeekPending && (force || !audio.paused || Math.abs(drift) > deviceMusicHardSeekThresholdSec);
-  const canRecoverSeek = Math.abs(drift) > deviceMusicHardSeekThresholdSec &&
+  // A single late clock sample or decoder timestamp must not interrupt playback.
+  const large = Math.abs(drift) > deviceMusicHardSeekThresholdSec;
+  if (!large || Math.sign(drift) !== state.deviceMusicDriftSign) {
+    state.deviceMusicDriftSince = null;
+  }
+  state.deviceMusicDriftSign = Math.sign(drift);
+  if (large) state.deviceMusicDriftSince ??= sampleClientUs;
+  const canRecoverSeek = large && sampleClientUs - state.deviceMusicDriftSince >= 250_000 &&
     performance.now() - (state.deviceMusicLastSeekMs ?? -Infinity) >= 2000;
   if ((canInitialSeek || canRecoverSeek) && canSeekDeviceMusic(audio, desired)) {
     try {
@@ -4410,13 +4420,20 @@ function syncDeviceMusicAudio(audio, force = false) {
       resetDeviceMusicPositionAnchor(audio, sampleClientUs, desired);
       state.deviceMusicInitialSeekPending = false;
       state.deviceMusicLastSeekMs = performance.now();
+      state.deviceMusicDriftSince = null;
     } catch {
       return null;
     }
   } else {
+    if (large) return drift;
     resetDeviceMusicPositionAnchor(audio, sampleClientUs, phone);
-    const rate = deviceMusicPlaybackRateForDrift(drift);
-    if (audio.playbackRate !== rate) audio.playbackRate = rate;
+    // Keep the decoder at 1x for frame jitter. Once correcting, settle
+    // inside the smaller deadband before returning to normal speed.
+    const rate = audio.playbackRate === 1 && Math.abs(drift) < 0.010
+      ? 1 : deviceMusicPlaybackRateForDrift(drift);
+    if (rate === 1 ? audio.playbackRate !== 1 : Math.abs(audio.playbackRate - rate) >= 0.002) {
+      audio.playbackRate = rate;
+    }
   }
   return drift;
 }
@@ -4453,15 +4470,17 @@ function playDeviceMusicAudio(reason = '') {
     return false;
   }
   syncDeviceMusicAudio(audio, audio.paused);
+  const subscription = state.deviceMusicSubscription;
   audio.play()
     .then(() => {
+      if (subscription?.signal.aborted) return;
       if (state.deviceMusicAudio !== audio || !['song_select', 'singing'].includes(state.gameState)) { audio.pause(); return; }
       state.deviceMusicBlocked = false;
       startDeviceMusicSync(audio);
       setDeviceMusicStatus('Device music playing. Synced to game clock.', 'state-playing');
     })
     .catch(() => {
-      if (state.deviceMusicAudio !== audio) return;
+      if (subscription?.signal.aborted || state.deviceMusicAudio !== audio) return;
       state.deviceMusicBlocked = true;
       setDeviceMusicStatus('Device music starting...', 'state-buffering');
   });
@@ -4670,7 +4689,14 @@ async function startDeviceMusic(message = {}, recoveryAttempt = 0, extensionAtte
     return;
   }
 
+  // Mobile autoplay permission can belong to the element. Keep it across
+  // a live track change, but retire every callback from the previous load.
+  const player = source && state.deviceMusicSource && state.deviceMusicSongSeq === requestedSeq &&
+    state.deviceMusicSongId === songId ? state.deviceMusicAudio : null;
   stopDeviceMusic('Device music downloading...');
+  const subscription = new AbortController();
+  state.deviceMusicSubscription = subscription;
+  const { signal } = subscription;
   state.deviceMusicSongSeq = requestedSeq;
   state.deviceMusicSongId = songId;
   state.deviceMusicSource = source;
@@ -4696,7 +4722,8 @@ async function startDeviceMusic(message = {}, recoveryAttempt = 0, extensionAtte
   const audioRoute = `/api/game-audio${fakeExtension ? `.${fakeExtension}` : ''}`;
   const sourceQuery = source ? `&audioSource=${source}` : '';
   const audioUrl = `${audioRoute}?roomId=${encodeURIComponent(state.roomId)}&songId=${songId}&songSeq=${requestedSeq}${sourceQuery}&timeoutMs=20000&retry=${recoveryAttempt}&extRetry=${extensionAttempt}&formatHint=${encodeURIComponent(fakeExtension)}&nonce=${Date.now()}`;
-  probeDeviceMusicMedia(audioUrl, state.deviceMusicFileLabel).then((info) => {
+  if (!player) probeDeviceMusicMedia(audioUrl, state.deviceMusicFileLabel).then((info) => {
+    if (signal.aborted) return;
     if (!info || state.deviceMusicKey !== key || state.deviceMusicSongSeq !== requestedSeq) return;
     state.deviceMusicExtensionFallbacks = deviceMusicFallbackExtensions(info);
     const typeText = [info.codec, info.detail && info.detail !== info.codec ? info.detail : '', info.servedType ? `served ${info.servedType}` : '']
@@ -4707,7 +4734,7 @@ async function startDeviceMusic(message = {}, recoveryAttempt = 0, extensionAtte
       updateDeviceMusicDiagnostics();
     }
   });
-  const audio = new Audio();
+  const audio = player || new Audio();
   audio.preload = 'auto';
   state.deviceMusicAudio = audio;
   radioDisplay?.observeAudio?.(audio);
@@ -4718,35 +4745,36 @@ async function startDeviceMusic(message = {}, recoveryAttempt = 0, extensionAtte
   resetDeviceMusicPositionAnchor(audio);
   setDeviceMusicStatus('Device music stream loading. Preparing playback.', 'state-buffering');
 
-  audio.addEventListener('loadstart', () => setDeviceMusicStatus('Device music stream loading decoder.', 'state-buffering'));
-  audio.addEventListener('progress', () => {
+  const listen = (name, handler) => audio.addEventListener(name, handler, { signal });
+  listen('loadstart', () => setDeviceMusicStatus('Device music stream loading decoder.', 'state-buffering'));
+  listen('progress', () => {
     updateDeviceMusicDiagnostics();
     if (state.deviceMusicAudio === audio && audio.paused) {
       setDeviceMusicStatus(`Device music buffering ${deviceMusicDownloadLabel()}.`, 'state-buffering');
     }
   });
-  audio.addEventListener('loadedmetadata', () => {
+  listen('loadedmetadata', () => {
     forceDeviceMusicSeekToGame(audio);
     updateDeviceMusicDiagnostics();
   });
-  audio.addEventListener('seeked', () => resetDeviceMusicPositionAnchor(audio));
-  audio.addEventListener('waiting', () => {
+  listen('seeked', () => resetDeviceMusicPositionAnchor(audio));
+  listen('waiting', () => {
     resetDeviceMusicPositionAnchor(audio);
     setDeviceMusicStatus(deviceMusicDownloadComplete()
       ? 'Device music playing. Synced to game clock.'
       : 'Device music buffering...', deviceMusicDownloadComplete() ? 'state-playing' : 'state-buffering');
   });
-  audio.addEventListener('stalled', () => {
+  listen('stalled', () => {
     resetDeviceMusicPositionAnchor(audio);
     setDeviceMusicStatus(deviceMusicDownloadComplete()
       ? 'Device music playing. Synced to game clock.'
       : 'Device music stalled while buffering.', deviceMusicDownloadComplete() ? 'state-playing' : 'state-buffering');
   });
-  audio.addEventListener('playing', () => {
+  listen('playing', () => {
     resetDeviceMusicPositionAnchor(audio);
     setDeviceMusicStatus('Device music playing. Synced to game clock.', 'state-playing');
   });
-  audio.addEventListener('pause', () => {
+  listen('pause', () => {
     resetDeviceMusicPositionAnchor(audio);
     if (state.deviceMusicAudio !== audio) return;
     if (state.gameState === 'singing' && state.settings.playMusicOnDevice) {
@@ -4755,7 +4783,7 @@ async function startDeviceMusic(message = {}, recoveryAttempt = 0, extensionAtte
       setDeviceMusicStatus('Device music paused.');
     }
   });
-  audio.addEventListener('ended', () => {
+  listen('ended', () => {
     if (state.deviceMusicAudio !== audio) return;
     if (state.gameState === 'singing' && state.settings.playMusicOnDevice) {
       keepDeviceMusicPlaying('ended recovery');
@@ -4772,6 +4800,7 @@ async function startDeviceMusic(message = {}, recoveryAttempt = 0, extensionAtte
       decoderTimer = null;
     }
   };
+  signal.addEventListener('abort', clearLocalTimers, { once: true });
   const recoverDecoder = (reason = 'metadata timeout') => {
     if (state.deviceMusicAudio !== audio) return false;
     if (audio.readyState >= HTMLMediaElement.HAVE_METADATA) return false;
@@ -4866,7 +4895,7 @@ async function startDeviceMusic(message = {}, recoveryAttempt = 0, extensionAtte
     await play();
   };
   decoderTimer = setTimeout(() => {
-    if (state.deviceMusicAudio !== audio || audio.readyState >= HTMLMediaElement.HAVE_METADATA) return;
+    if (signal.aborted || state.deviceMusicAudio !== audio || audio.readyState >= HTMLMediaElement.HAVE_METADATA) return;
     const code = audio.error?.code;
     if (code === 4) {
       if (retryWithNextExtension(code)) return;
@@ -4884,11 +4913,11 @@ async function startDeviceMusic(message = {}, recoveryAttempt = 0, extensionAtte
       state.deviceMusicBlocked = true;
     });
   };
-  audio.addEventListener('loadedmetadata', tryPlayWhenReady);
-  audio.addEventListener('canplay', () => {
+  listen('loadedmetadata', tryPlayWhenReady);
+  listen('canplay', () => {
     tryPlayWhenReady();
   });
-  audio.addEventListener('error', () => {
+  listen('error', () => {
     if (state.deviceMusicAudio === audio) {
       const code = audio.error?.code;
       if (code === 4) {
@@ -4901,7 +4930,7 @@ async function startDeviceMusic(message = {}, recoveryAttempt = 0, extensionAtte
       }
     }
   });
-  audio.addEventListener('emptied', () => {
+  listen('emptied', () => {
     if (state.deviceMusicAudio === audio && audio.readyState < HTMLMediaElement.HAVE_METADATA) {
       setDeviceMusicStatus('Device music decoder reset.', 'state-buffering');
     }

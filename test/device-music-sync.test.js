@@ -54,6 +54,7 @@ function harness() {
 
 test('seek recovery respects decoder activity and cooldown', () => {
   const h = harness();
+  h.state.deviceMusicInitialSeekPending = true;
   h.target(20); h.sync();
   h.audio.seeking = true;
   assert.equal(h.sync(), null);
@@ -191,7 +192,7 @@ test('K changes the phone stream once per switch without restarting the song clo
   state.roomId='room';
   state.deviceMusicAudio=null;
   Object.assign(c,{
-    radioDisplay:null,deviceMusicDecoderTimeoutMs:3500,setTimeout(){},isDeviceMusicErrorStatus:()=>false,
+    AbortController,radioDisplay:null,deviceMusicDecoderTimeoutMs:3500,setTimeout(){},isDeviceMusicErrorStatus:()=>false,
     probeDeviceMusicMedia:async()=>null,
     Audio:class extends EventTarget {
       readyState=0;
@@ -212,6 +213,7 @@ test('K changes the phone stream once per switch without restarting the song clo
   assert.match(original.src,/songSeq=1&audioSource=audio&/);
   c.updateMusicSource({songSeq:1,audioSource:'instrumental'});
   const instrumental=state.deviceMusicAudio;
+  assert.equal(instrumental,original);
   assert.equal(original.paused,true);
   assert.match(instrumental.src,/songSeq=1&audioSource=instrumental&/);
   c.updateMusicSource({songSeq:1,audioSource:'instrumental'});
@@ -223,7 +225,20 @@ test('K changes the phone stream once per switch without restarting the song clo
   assert.equal(state.deviceMusicAudio,instrumental);
   state.gameState='singing';
   c.maybeStartDeviceMusic(state.currentSongMessage);
+  assert.equal(state.deviceMusicAudio,original);
   assert.match(state.deviceMusicAudio.src,/audioSource=audio&/);
   assert.equal(state.hostSongStartUs,1000000);
   assert.equal(state.songSeq,1);
+});
+
+test('one late clock sample does not seek, sustained drift recovers', () => {
+  const h = harness();
+  h.target(10); h.sync();
+  h.tick(250); h.target(10.65); h.sync();
+  h.tick(250); h.target(10.5); h.sync();
+  assert.deepEqual(h.seeks, []);
+  assert.equal(h.audio.playbackRate, 1);
+  h.slip(0.45); h.sync();
+  h.tick(250); h.sync();
+  assert.deepEqual(h.seeks, [10.75]);
 });
