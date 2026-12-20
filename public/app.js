@@ -4690,6 +4690,7 @@ async function startDeviceMusic(message = {}, recoveryAttempt = 0, extensionAtte
   const audio = new Audio();
   audio.preload = 'auto';
   state.deviceMusicAudio = audio;
+  radioDisplay?.observeAudio?.(audio);
   state.deviceMusicObjectUrl = null;
   state.deviceMusicSongId = songId;
   state.deviceMusicLastSeekMs = null;

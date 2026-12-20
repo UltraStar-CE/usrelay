@@ -82,7 +82,7 @@ test('radio shows music, actual screen lock and game scores including empty roun
   assert.equal(elements.get('radioScores').textContent,'No player scores yet');
   current.scoreSnapshot={players:[{name:'Ada',scoreTotal:2300}]};
   current.wakeLockHandle={};
-  current.deviceMusicAudio={paused:false,readyState:4};
+  current.deviceMusicAudio=Object.assign(new EventTarget(),{paused:false,readyState:4,playbackRate:1});
   display.render();
   assert.match(status.textContent,/Music playing.*Screen kept awake/);
   assert.equal(elements.get('radioScores').textContent,'Ada: 2300');
@@ -92,4 +92,13 @@ test('radio shows music, actual screen lock and game scores including empty roun
   display.render();
   assert.match(status.textContent,/Buffering.*unavailable/);
   assert.equal(elements.get('radioWake').disabled,true);
+  const old = current.deviceMusicAudio;
+  for (const event of ['seeking','waiting','waiting','playing']) old.dispatchEvent(new Event(event));
+  display.render();
+  assert.match(elements.get('radioTiming').textContent,/Waits: 1 .*Seeks: 1/);
+  current.deviceMusicAudio=Object.assign(new EventTarget(),{playbackRate:1});
+  display.render();
+  old.dispatchEvent(new Event('seeking'));
+  display.render();
+  assert.match(elements.get('radioTiming').textContent,/Waits: 0 .*Seeks: 0/);
 });
