@@ -309,3 +309,55 @@ test('the middle K step mixes both tracks and releases the partner at zero or st
   assert.equal(partners[1].src,'');
   assert.equal(state.deviceMusicMix,null);
 });
+
+test('a decoded K pair shares one render frame and survives gain-only switches', async () => {
+  const {context:c,state} = harness();
+  const starts = [], gains = [], requests = [];
+  let stopped = 0, closed = false;
+  const controller = new AbortController();
+  const main = Object.assign(new EventTarget(), {
+    volume:1, readyState:4, duration:300, paused:false, currentTime:50, playbackRate:1
+  });
+  state.currentSongMessage = {songSeq:1, audioSource:'audio', vocalsPercent:100};
+  Object.assign(c, {URL, location:{href:'https://example.test/'},
+    fetch:async url => {
+      requests.push(url.searchParams.get('audioSource'));
+      return {ok:true,headers:{get:()=>100},arrayBuffer:async()=>new ArrayBuffer(100)};
+    },
+    AudioContext:class {
+      currentTime=5;
+      state='running';
+      async decodeAudioData(){return {duration:300};}
+      createGain(){
+        const gain = {setTargetAtTime(v){this.value=v;}};
+        gains.push(gain);
+        return {gain,connect(){}};
+      }
+      createBufferSource(){
+        return {connect(){},playbackRate:{},start(...args){starts.push(args);},stop(){stopped++;}};
+      }
+      async close(){closed=true;}
+    }
+  });
+  c.setupDeviceMusicMix(main,'/api/game-audio?songId=7&songSeq=1','audio',controller.signal);
+  assert.equal(requests.length,0);
+  function set(percent) {
+    Object.assign(state.currentSongMessage,{audioSource:percent<50?'instrumental':'audio',vocalsPercent:percent});
+    state.deviceMusicMix.update();
+    assert.equal(c.deviceMusicTargetKey(),'song:1:audio');
+  }
+  set(43);
+  assert.equal(main.volume,1);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(main.volume,0);
+  for (const percent of [43,0,100,43]) {
+    set(percent);
+    assert.deepEqual(gains.map(g=>g.value),[percent/100,1-percent/100]);
+  }
+  assert.deepEqual(requests,['audio','instrumental']);
+  assert.deepEqual(starts,[[5.025,50.025],[5.025,50.025]]);
+  controller.abort();
+  assert.equal(stopped,2);
+  assert.equal(closed,true);
+  assert.equal(main.volume,1);
+});

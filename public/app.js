@@ -3937,7 +3937,7 @@ function deviceMusicTargetKey() {
   if (state.gameState === 'song_select') {
     return `select:${Number(state.songSelect?.selectedSongId ?? -1)}`;
   }
-  const source = activeMusicSource();
+  const source = state.deviceMusicMix?.pinnedSource?.() || activeMusicSource();
   return `song:${Number(state.songSeq || 0)}${source ? ':' + source : ''}`;
 }
 
@@ -3954,8 +3954,121 @@ function updateMusicSource(message) {
   if (message.audioSource === song.audioSource && message.vocalsPercent === song.vocalsPercent) return;
   song.audioSource = message.audioSource;
   song.vocalsPercent = message.vocalsPercent;
-  if (state.gameState === 'singing') maybeStartDeviceMusic(song);
   state.deviceMusicMix?.update();
+  if (state.gameState === 'singing') maybeStartDeviceMusic(song);
+}
+
+// Decode a bounded pair only on the first partial mix. Both channels start
+// on the same render frame. K then only changes gain, never the stream URL.
+function sharedMusicMix(main, url, source, signal, fallback) {
+  const songSeq = state.songSeq;
+  let ctx, gains, buffers, voices, origin, offset, rate, failed = false;
+  const percent = () => state.currentSongMessage?.vocalsPercent;
+  function pinnedSource() {
+    return ctx && !failed && state.songSeq === songSeq && Number.isInteger(percent()) ? source : '';
+  }
+  function stop() {
+    for (const voice of voices || []) voice.stop();
+    voices = null;
+  }
+  function release() {
+    stop();
+    buffers = gains = null;
+    ctx?.close().catch(() => {});
+    ctx = null;
+    main.volume = 1;
+  }
+  function fail() {
+    if (failed || signal.aborted) return;
+    failed = true;
+    release();
+    fallback();
+    if (source !== activeMusicSource()) maybeStartDeviceMusic(state.currentSongMessage);
+  }
+  function volume() {
+    const v = percent() / 100;
+    gains[0].gain.setTargetAtTime(v, ctx.currentTime, 0.008);
+    gains[1].gain.setTargetAtTime(1 - v, ctx.currentTime, 0.008);
+  }
+  function align() {
+    if (!buffers) return;
+    if (main.paused || main.ended || main.seeking || main.readyState < 3) { stop(); return; }
+    if (ctx.state !== 'running') { fail(); return; }
+    const now = ctx.currentTime;
+    const pos = main.currentTime;
+    if (buffers.some(b => pos >= b.duration)) { fail(); return; }
+    if (voices) {
+      offset += (now - origin) * rate;
+      origin = now;
+      if (Math.abs(offset - pos) > 0.15) stop();
+    }
+    if (!voices) {
+      origin = now + 0.025;
+      rate = main.playbackRate;
+      offset = pos + 0.025 * rate;
+      voices = buffers.map((buffer,i) => {
+        const node = ctx.createBufferSource();
+        node.buffer = buffer;
+        node.connect(gains[i]);
+        node.playbackRate.value = rate;
+        node.start(origin, offset);
+        return node;
+      });
+      main.volume = 0;
+    } else if (rate !== main.playbackRate) {
+      rate = main.playbackRate;
+      for (const node of voices) node.playbackRate.setValueAtTime(rate, now);
+    }
+  }
+  async function load(kind) {
+    const path = new URL(url, location.href);
+    path.searchParams.set('audioSource', kind);
+    const response = await fetch(path, {signal});
+    const bytes = Number(response.headers.get('content-length'));
+    if (!response.ok || !(bytes > 0 && bytes <= 24 * 1024 * 1024)) {
+      response.body?.cancel();
+      throw Error('Unsupported mix size');
+    }
+    const data = await response.arrayBuffer();
+    if (!ctx || signal.aborted) return;
+    return ctx.decodeAudioData(data);
+  }
+  async function prepare() {
+    try {
+      ctx = new AudioContext({sampleRate:32000});
+      if (ctx.state !== 'running') {
+        await Promise.race([ctx.resume(), new Promise(resolve => setTimeout(resolve, 750))]);
+        if (!ctx || ctx.state !== 'running') { fail(); return; }
+      }
+      const pair = await Promise.all(['audio','instrumental'].map(load));
+      if (signal.aborted || !ctx) return;
+      buffers = pair;
+      gains = pair.map(() => {
+        const gain = ctx.createGain();
+        gain.gain.value = 0;
+        gain.connect(ctx.destination);
+        return gain;
+      });
+      volume();
+      align();
+    } catch { fail(); }
+  }
+  function update() {
+    if (failed) return false;
+    if (!Number.isInteger(percent())) {
+      if (ctx) fail();
+      return false;
+    }
+    if (ctx) { if (gains) volume(); return true; }
+    if (percent() === 0 || percent() === 100) return false;
+    if (!main.readyState) return true;
+    if (!Number.isFinite(main.duration) || main.duration <= 0) return false;
+    if (main.duration > 420 || typeof AudioContext === 'undefined') return false;
+    prepare();
+    return !failed;
+  }
+  signal.addEventListener('abort', release, {once:true});
+  return {update, align, pinnedSource};
 }
 
 // Keep the dominant track audible until its partner can play in sync.
@@ -3972,6 +4085,7 @@ function setupDeviceMusicMix(main, url, source, signal) {
     old.load();
   }
   function align() {
+    shared?.align();
     if (!other || other.readyState < 1 || other.seeking) return;
     if (main.paused || main.ended || main.seeking || main.readyState < 3) {
       other.pause();
@@ -4012,7 +4126,7 @@ function setupDeviceMusicMix(main, url, source, signal) {
     failed = true;
     release();
   }
-  function update() {
+  function streamMix() {
     const percent = state.currentSongMessage?.vocalsPercent;
     if (failed || !source || source !== activeMusicSource() || !Number.isInteger(percent) ||
         percent <= 0 || percent >= 100) {
@@ -4044,7 +4158,13 @@ function setupDeviceMusicMix(main, url, source, signal) {
     main.addEventListener(event, align, {signal});
   }
   signal.addEventListener('abort', () => { release(); state.deviceMusicMix = null; }, {once:true});
-  state.deviceMusicMix = {update, align};
+  const shared = source && typeof AudioContext !== 'undefined'
+    ? sharedMusicMix(main, url, source, signal, streamMix) : null;
+  function update() {
+    if (!shared?.update()) streamMix();
+  }
+  if (shared) main.addEventListener('loadedmetadata', update, {signal});
+  state.deviceMusicMix = {update, align, pinnedSource:shared?.pinnedSource};
   update();
 }
 
