@@ -1,0 +1,84 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {once} from 'node:events';
+import {rmSync} from 'node:fs';
+import {stageReleases} from '../tools/stage-test-releases.mjs';
+import http from 'node:http';
+import {createPool} from '../rolling.mjs';
+
+test('a rollout keeps rooms, reconnects and media with their original relay', {timeout:10000}, async t => {
+  const a = 'a'.repeat(40), b = 'b'.repeat(40);
+  const root = stageReleases(a,b);
+  const pool = createPool();
+  const server = http.createServer(pool.request);
+  server.on('upgrade', pool.upgrade);
+  const clients = [];
+  t.after(() => {
+    clients.forEach(ws => ws.close());
+    server.close();
+    rmSync(root, {recursive:true, force:true});
+  });
+  await pool.activate(root,a);
+  server.listen(0,'127.0.0.1');
+  await once(server,'listening');
+  const endpoint = '127.0.0.1:' + server.address().port;
+  const health = async () => (await fetch('http://' + endpoint + '/healthz')).json();
+  async function connect(kind) {
+    const ws = new WebSocket('ws://' + endpoint + '/ws/' + kind);
+    clients.push(ws);
+    const messages = [];
+    ws.addEventListener('message', e => messages.push(JSON.parse(e.data)));
+    await once(ws,'open');
+    return {ws,send: msg => ws.send(JSON.stringify({protocol:1,...msg})),
+      async read(type) {
+        while (!messages.some(m => m.type === type)) await once(ws,'message');
+        return messages.splice(messages.findIndex(m => m.type === type),1)[0];
+      }};
+  }
+  const host = await connect('host');
+  host.send({type:'host.hello'});
+  const room = await host.read('room.created');
+  const phone = await connect('client');
+  const joinRoom = {type:'client.join',displayCode:room.displayCode,name:'Test'};
+  phone.send(joinRoom);
+  const singer = await phone.read('client.joined');
+  const waiting = await connect('host');
+  const media = fetch('http://' + endpoint + '/api/game-audio?roomId=' + room.roomId + '&songId=3');
+  const {requestId} = await host.read('song.preview.request');
+  host.send({type:'song.preview.meta',requestId,contentType:'audio/wav',contentLength:3});
+  host.send({type:'song.preview.chunk',requestId,data:'YQ=='});
+  const response = await media;
+  await pool.activate(root,b);
+  await assert.rejects(pool.activate(root,'c'.repeat(40)));
+  assert.equal((await health()).release,b);
+  host.send({type:'song.preview.chunk',requestId,data:'YmM='});
+  host.send({type:'song.preview.end',requestId});
+  assert.equal(await response.text(),'abc');
+  waiting.send({type:'host.hello'});
+  const second = await waiting.read('room.created');
+  assert.equal(pool.byId(second.roomId).release,b);
+  assert.equal(pool.byId(room.roomId).release,a);
+  assert.equal((await health()).rooms,2);
+  host.send({type:'song.started',songSeq:8,songId:11,audioSource:'audio'});
+  assert.equal((await phone.read('song.started')).songId,11);
+  host.ws.close();
+  await phone.read('host.disconnected');
+  assert.equal((await health()).draining,1);
+  const resumed = await connect('host');
+  resumed.send({type:'host.hello',roomId:room.roomId,hostToken:room.hostToken});
+  assert.equal((await resumed.read('room.resumed')).roomId,room.roomId);
+  const rejoined = await connect('client');
+  rejoined.send({...joinRoom,playerId:singer.playerId,playerToken:singer.playerToken});
+  assert.equal((await rejoined.read('client.joined')).playerId,singer.playerId);
+  const later = fetch('http://' + endpoint + '/api/game-audio?roomId=' + room.roomId + '&songId=3');
+  const req = await resumed.read('song.preview.request');
+  resumed.send({type:'song.preview.error',requestId:req.requestId});
+  assert.equal((await later).status,404);
+  resumed.send({type:'host.shutdown'});
+  await once(resumed.ws,'close');
+  assert.equal((await health()).draining,0);
+  assert.equal((await health()).rooms,1);
+  waiting.send({type:'host.shutdown'});
+  await once(waiting.ws,'close');
+  assert.equal((await health()).rooms,0);
+});

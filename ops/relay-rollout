@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+# Run as root on the relay host. Release directories are immutable and root-owned.
+set -euo pipefail
+cd /opt/usrelay
+exec 9>.deployment.lock
+flock -n 9 || exit 75
+
+health() {
+  curl -fsS --max-time 3 http://127.0.0.1:8080/healthz |
+    python3 -c 'import json,sys,re
+s=json.load(sys.stdin)
+n=s.get("rooms")
+if s.get("ok") is not True or type(n)!=int or n<0: sys.exit(1)
+r=s.get("release","legacy")
+if r!="legacy" and not re.fullmatch("[0-9a-f]{40}",r): sys.exit(1)
+print(r,n)'
+}
+idle() {
+  local state
+  state=$(health) || return 1
+  [[ $state == "$1 0" ]] || { echo "Deferred: $state (release and open rooms)" >&2; return 75; }
+}
+point() {
+  printf '%s\n' "$1" > current.new
+  chmod 644 current.new
+  mv -f current.new current
+}
+ready() {
+  for i in {1..25}; do
+    if [[ $(health 2>/dev/null) == "$1 "* ]]; then return 0; fi
+    sleep 0.4
+  done
+  return 1
+}
+state=$(health)
+old=${state% *}
+case "${1:-}" in
+  activate)
+    next=${2:-}
+    [[ $next =~ ^[0-9a-f]{40}$ && -f releases/$next/server.js && $old != legacy ]] || exit 1
+    [[ $(cat current) == "$old" ]] || { echo 'Unexpected running release' >&2; exit 1; }
+    [[ $next != "$old" ]] || exit 0
+    point "$next"
+    if ! systemctl reload usdx || ! ready "$next"; then
+      point "$old"
+      systemctl reload usdx
+      ready "$old"
+      echo 'Activation failed. Previous release restored.' >&2
+      exit 1
+    fi
+    ;;
+  recycle)
+    [[ $old != legacy && $old == "$(cat current)" ]] || exit 1
+    idle "$old"
+    pid=$(systemctl show usdx -p MainPID --value)
+    # The listener checks room count again synchronously before exiting.
+    systemctl kill --kill-whom=main --signal=SIGUSR2 usdx
+    sleep 1
+    ready "$old"
+    [[ $(systemctl show usdx -p MainPID --value) != "$pid" ]] || exit 75
+    ;;
+  bootstrap)
+    # One-time cutover from the old server. Never restart it on a busy
+    # or unresponsive health endpoint. Retry later on exit status 75.
+    next=$(cat current)
+    [[ $next =~ ^[0-9a-f]{40}$ && -f releases/$next/server.js ]] || exit 1
+    [[ $old == legacy ]] || { ready "$next"; exit; }
+    idle legacy
+    sleep 3
+    idle legacy
+    systemctl restart usdx
+    ready "$next"
+    ;;
+  *) echo 'Usage: relay-rollout activate REVISION | recycle | bootstrap' >&2; exit 2 ;;
+esac
+health

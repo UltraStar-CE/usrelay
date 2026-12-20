@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const publicDir = path.join(__dirname, 'public');
 const catalogPublicDir = path.join(publicDir, 'catalog');
-const avatarDir = path.join(__dirname, 'avatars');
+const avatarDir = process.env.USDX_AVATAR_DIR || path.join(__dirname, 'avatars');
 const protocolVersion = 1;
 const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const roomTtlMs = Number(process.env.USDX_ROOM_TTL_MS || 6 * 60 * 60 * 1000);
@@ -36,7 +36,8 @@ const clientLogLimit = Number(process.env.USDX_CLIENT_LOG_LIMIT || 1000);
 
 const roomsById = new Map();
 const roomsByCode = new Map();
-const joinAttempts = new Map();
+let joinAttempts = new Map();
+let generations;
 const previewRequests = new Map();
 const pitchRelayStats = new Map();
 const clientLogs = [];
@@ -170,7 +171,7 @@ function parseByteRange(header) {
 function allocateCode() {
   for (let i = 0; i < 128; i += 1) {
     const code = randomCode();
-    if (!roomsByCode.has(code)) return code;
+    if (!roomsByCode.has(code) && !generations?.byCode(code)) return code;
   }
   throw new Error('room code space exhausted');
 }
@@ -854,6 +855,7 @@ function removeRoom(room, reason) {
   }
   roomsById.delete(room.roomId);
   roomsByCode.delete(room.displayCode);
+  if (!roomsById.size) generations?.retire(generation);
   for (const key of pitchRelayStats.keys()) {
     if (key.startsWith(`${room.roomId}:`)) pitchRelayStats.delete(key);
   }
@@ -3209,14 +3211,18 @@ class WebSocketConnection {
         this.sendJson({ type: 'error', protocol: protocolVersion, code: 'json.invalid' });
         continue;
       }
+      // A socket may have opened before a rollout. Bind it only after
+      // the hello/join identifies a room, including a resumed session.
+      const owner = generations && !this.room ? generations.owner(this.kind, msg) : this.owner;
+      if (owner) this.owner = owner;
       if (this.kind === 'host') {
         try {
-          handleHostMessage(this, msg);
+          (owner || generation).host(this, msg);
         } catch (error) {
           log('host.message_failed', { error: error.message });
           this.sendJson({ type: 'error', protocol: protocolVersion, code: 'server.error' });
         }
-      } else handleClientMessage(this, msg).catch((error) => {
+      } else (owner || generation).client(this, msg).catch((error) => {
         log('client.message_failed', { error: error.message });
         this.sendJson({ type: 'error', protocol: protocolVersion, code: 'server.error' });
       });
@@ -3226,6 +3232,10 @@ class WebSocketConnection {
   onClose() {
     if (this.closed) return;
     this.closed = true;
+    (this.owner || generation).disconnect.call(this);
+  }
+
+  disconnect() {
     if (this.kind === 'host' && this.room) {
       const room = this.room;
       if (room.host === this) {
@@ -3400,7 +3410,8 @@ const server = http.createServer((req, res) => {
     sendJson(res, 200, {
       ok: true,
       protocol: protocolVersion,
-      rooms: roomsById.size,
+      rooms: generations?.count() ?? roomsById.size,
+      ...generations?.status(),
       time: nowIso()
     });
     return;
@@ -3631,7 +3642,7 @@ server.on('upgrade', (req, socket) => {
   new WebSocketConnection(socket, req, kind, { compression });
 });
 
-setInterval(() => {
+function maintainRooms() {
   const now = Date.now();
   for (const room of roomsById.values()) {
     if (roomHostHeartbeatExpired(room, now)) {
@@ -3664,8 +3675,23 @@ setInterval(() => {
     if (recent.length) joinAttempts.set(ip, recent);
     else joinAttempts.delete(ip);
   }
-}, 1_000).unref();
+}
 
-server.listen(port, bindHost, () => {
-  log('server.listen', { bindHost, port });
-});
+let timer;
+export const generation = {
+  server, roomsById, roomsByCode, sanitizeCode,
+  host: handleHostMessage, client: handleClientMessage,
+  disconnect: WebSocketConnection.prototype.disconnect,
+  start(pool) {
+    generations = pool;
+    if (pool) joinAttempts = pool.joinAttempts;
+    timer ??= setInterval(maintainRooms, 1000).unref();
+  },
+  stop() { clearInterval(timer); timer = null; }
+};
+
+// A standalone install retains its original entry point and port.
+if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  generation.start();
+  server.listen(port, bindHost, () => log('server.listen', { bindHost, port }));
+}
