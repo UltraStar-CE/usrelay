@@ -3933,7 +3933,23 @@ function deviceMusicTargetKey() {
   if (state.gameState === 'song_select') {
     return `select:${Number(state.songSelect?.selectedSongId ?? -1)}`;
   }
-  return `song:${Number(state.songSeq || 0)}`;
+  const source = activeMusicSource();
+  return `song:${Number(state.songSeq || 0)}${source ? ':' + source : ''}`;
+}
+
+function activeMusicSource() {
+  const song = state.currentSongMessage;
+  if (state.gameState === 'song_select' || !song || song.songSeq !== state.songSeq) return '';
+  return ['audio','instrumental'].includes(song.audioSource) ? song.audioSource : '';
+}
+
+function updateMusicSource(message) {
+  if (!state.currentSongMessage || message.songSeq !== state.songSeq ||
+      message.songSeq !== state.currentSongMessage.songSeq ||
+      !['audio','instrumental'].includes(message.audioSource) ||
+      message.audioSource === state.currentSongMessage.audioSource) return;
+  state.currentSongMessage.audioSource = message.audioSource;
+  if (state.gameState === 'singing') maybeStartDeviceMusic(state.currentSongMessage);
 }
 
 function currentSongPositionSec(clientUs = clientNowUs()) {
@@ -4638,7 +4654,9 @@ async function startDeviceMusic(message = {}, recoveryAttempt = 0, extensionAtte
 
   const requestedSeq = state.songSeq;
   const key = deviceMusicTargetKey();
-  if (state.deviceMusicAudio && Number(state.deviceMusicSongId) === songId) {
+  const source = activeMusicSource();
+  if (state.deviceMusicAudio && Number(state.deviceMusicSongId) === songId &&
+      state.deviceMusicSource === source && (!source || state.deviceMusicSongSeq === requestedSeq)) {
     const previousKey = state.deviceMusicKey;
     state.deviceMusicSongSeq = requestedSeq;
     state.deviceMusicKey = key;
@@ -4655,6 +4673,7 @@ async function startDeviceMusic(message = {}, recoveryAttempt = 0, extensionAtte
   stopDeviceMusic('Device music downloading...');
   state.deviceMusicSongSeq = requestedSeq;
   state.deviceMusicSongId = songId;
+  state.deviceMusicSource = source;
   state.deviceMusicKey = key;
   state.deviceMusicFileLabel = deviceMusicSongLabel(song, songId);
   state.deviceMusicDownloadLoadedBytes = 0;
@@ -4675,7 +4694,8 @@ async function startDeviceMusic(message = {}, recoveryAttempt = 0, extensionAtte
     : 'Device music loading stream...', 'state-buffering');
 
   const audioRoute = `/api/game-audio${fakeExtension ? `.${fakeExtension}` : ''}`;
-  const audioUrl = `${audioRoute}?roomId=${encodeURIComponent(state.roomId)}&songId=${songId}&songSeq=${requestedSeq}&timeoutMs=20000&retry=${recoveryAttempt}&extRetry=${extensionAttempt}&formatHint=${encodeURIComponent(fakeExtension)}&nonce=${Date.now()}`;
+  const sourceQuery = source ? `&audioSource=${source}` : '';
+  const audioUrl = `${audioRoute}?roomId=${encodeURIComponent(state.roomId)}&songId=${songId}&songSeq=${requestedSeq}${sourceQuery}&timeoutMs=20000&retry=${recoveryAttempt}&extRetry=${extensionAttempt}&formatHint=${encodeURIComponent(fakeExtension)}&nonce=${Date.now()}`;
   probeDeviceMusicMedia(audioUrl, state.deviceMusicFileLabel).then((info) => {
     if (!info || state.deviceMusicKey !== key || state.deviceMusicSongSeq !== requestedSeq) return;
     state.deviceMusicExtensionFallbacks = deviceMusicFallbackExtensions(info);
@@ -5966,6 +5986,7 @@ async function handleMessage(message) {
     if (activeSongSeq && message.songSeq && Number(message.songSeq) !== activeSongSeq) return;
     state.scoreSnapshot = message;
     updateSongClockFromMessage(message, 'score.snapshot');
+    updateMusicSource(message);
     const scores = Array.isArray(message.players) ? message.players : [];
     const own = scores.find((item) => item.playerId === state.playerId) ||
       scores.find((item) => Number(item.slot) === Number(state.slot));
@@ -6041,10 +6062,10 @@ async function handleMessage(message) {
     updateSongClockFromMessage(message, 'song.resumed');
     clearPitchQueue('Microphone queue reset after resume.');
     if (state.settings.playMusicOnDevice) {
-      if (state.deviceMusicAudio) {
+      if (state.deviceMusicAudio && state.deviceMusicKey === deviceMusicTargetKey()) {
         playDeviceMusicAudio('resume');
       } else {
-        maybeStartDeviceMusic(message);
+        maybeStartDeviceMusic(state.currentSongMessage);
       }
     }
     updateGameStateView();

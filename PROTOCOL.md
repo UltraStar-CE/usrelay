@@ -290,3 +290,17 @@ Cheer results report the number of active supporters per target in `counts`,
 the current number of eligible participants in `eligibleCount`, and reaction
 deltas in `bursts` as `{target, reaction, count}` entries. Results update when
 the window opens, cheers arrive, eligibility changes, or support expires.
+
+## Device music source
+
+During playback, the game can include `audioSource` (`audio` or `instrumental`)
+in `song.started` and `score.snapshot`. A change within one performance
+switches the file at the current song position. It does not restart the
+performance or change microphone timing. When the game mixes both tracks,
+the phone plays the dominant track.
+
+For this mode, the phone supplies `songSeq` and `audioSource` to
+`/api/game-audio` alongside the usual room and song IDs. The relay forwards
+them in `song.preview.request` only for the current performance and source.
+The game resolves the file locally. Older games and song selection previews
+continue to use the catalog source without these extra fields.
