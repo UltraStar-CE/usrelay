@@ -72,6 +72,9 @@ recovery is tracked in [#2](https://github.com/UltraStar-CE/usrelay/issues/2).
 
 ## Host the relay
 
+For live updates on usdx.at, follow [the rolling deployment guide](ops/README.md).
+Use the guarded rollout command so existing rooms keep their relay version.
+
 Requires Node.js 20 or newer. There are no npm runtime dependencies.
 
 ```sh
