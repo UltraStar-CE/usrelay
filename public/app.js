@@ -3980,7 +3980,7 @@ function sharedMusicMix(main, url, source, signal, fallback) {
     return ctx && !failed && state.songSeq === songSeq && Number.isInteger(percent()) ? source : '';
   }
   function stop() {
-    for (const voice of voices || []) voice.stop();
+    for (const {node} of voices || []) node.stop();
     voices = null;
   }
   function release() {
@@ -4005,30 +4005,60 @@ function sharedMusicMix(main, url, source, signal, fallback) {
     gains[0].gain.setTargetAtTime(v, now, 0.008);
     gains[1].gain.setTargetAtTime(1 - v, now, 0.008);
   }
+  // The muted media element is only a fallback. Its playhead can move
+  // independently of the two audible sources, especially after rate trims.
+  let driftSince = null, direction = 0;
+  function latency() {
+    const delay = ctx.outputLatency;
+    return Number.isFinite(delay) && delay > 0 && delay < 1 ? delay : 0;
+  }
+  function position() {
+    return voices ? offset + ctx.currentTime - origin - latency() : null;
+  }
   function align() {
     if (!buffers) return;
-    if (main.paused || main.ended || main.seeking || main.readyState < 3) { stop(); return; }
+    if (main.paused || main.ended) { stop(); return; }
     if (ctx.state !== 'running') { fail(); return; }
     const now = ctx.currentTime;
-    const pos = main.currentTime;
-    if (buffers.some(b => pos >= b.duration)) { fail(); return; }
+    const target = desiredDeviceMusicPositionSec();
+    if (target == null) return;
     if (voices) {
-      // BufferSource playbackRate changes pitch. Leave both at 1x and
-      // re-anchor only after a real discontinuity, not every clock trim.
-      if (Math.abs(offset + now - origin - pos) > 0.15) stop();
+      const error = target - position();
+      if (Math.abs(error) < 0.030 || Math.sign(error) !== direction) driftSince = null;
+      direction = Math.sign(error);
+      if (Math.abs(error) < 0.030) return;
+      driftSince ??= now;
+      if (now - driftSince < (Math.abs(error) > 0.15 ? 0.20 : 1)) return;
+    } else if (main.seeking || main.readyState < 3) return;
+    driftSince = null;
+    // Schedule both stems together and overlap the previous pair for 15 ms.
+    // Keep playback at 1x so clock corrections cannot bend the pitch.
+    origin = now + 0.025;
+    offset = target + latency() + 0.025;
+    if (buffers.some(b => offset >= b.duration)) { fail(); return; }
+    const previous = voices;
+    voices = buffers.map((buffer,i) => {
+      const node = ctx.createBufferSource();
+      node.buffer = buffer;
+      const fade = ctx.createGain();
+      node.connect(fade);
+      fade.connect(gains[i]);
+      if (previous) {
+        fade.gain.setValueAtTime(0, origin);
+        fade.gain.linearRampToValueAtTime(1, origin + 0.015);
+      }
+      node.onended = () => fade.disconnect();
+      node.start(origin, offset);
+      return {node, fade};
+    });
+    if (previous) {
+      for (const {node, fade} of previous) {
+        fade.gain.setValueAtTime(1, origin);
+        fade.gain.linearRampToValueAtTime(0, origin + 0.015);
+        node.stop(origin + 0.015);
+      }
     }
-    if (!voices) {
-      origin = now + 0.025;
-      offset = pos + 0.025;
-      voices = buffers.map((buffer,i) => {
-        const node = ctx.createBufferSource();
-        node.buffer = buffer;
-        node.connect(gains[i]);
-        node.start(origin, offset);
-        return node;
-      });
-      main.volume = 0;
-    }
+    main.volume = 0;
   }
   async function load(kind) {
     const path = new URL(url, location.href);
@@ -4079,7 +4109,7 @@ function sharedMusicMix(main, url, source, signal, fallback) {
     return !failed;
   }
   signal.addEventListener('abort', release, {once:true});
-  return {update, align, pinnedSource};
+  return {update, align, pinnedSource, position};
 }
 
 // Keep the dominant track audible until its partner can play in sync.
@@ -4175,7 +4205,7 @@ function setupDeviceMusicMix(main, url, source, signal) {
     if (!shared?.update()) streamMix();
   }
   if (shared) main.addEventListener('loadedmetadata', update, {signal});
-  state.deviceMusicMix = {update, align, pinnedSource:shared?.pinnedSource};
+  state.deviceMusicMix = {update, align, pinnedSource:shared?.pinnedSource, position:shared?.position};
   update();
 }
 
@@ -4554,8 +4584,8 @@ function updateDeviceMusicDiagnostics(stateText = null) {
   const sampleClientUs = clientNowUs();
   const gamePosition = currentGameAudioPositionSec(sampleClientUs);
   const playbackTarget = gamePosition != null ? desiredDeviceMusicPositionSec(sampleClientUs) : null;
-  const audioPosition = estimateDeviceMusicPhonePositionSec(audio, sampleClientUs);
-  const phone = audioPosition;
+  const mixed = state.deviceMusicMix?.position?.();
+  const phone = mixed ?? estimateDeviceMusicPhonePositionSec(audio, sampleClientUs);
   const songDuration = activeSongDurationSec();
   const gameRemaining = gamePosition != null && songDuration != null ? songDuration - Math.max(0, gamePosition) : null;
   const phoneRemaining = phone != null && songDuration != null ? songDuration - Math.max(0, phone) : null;
@@ -4575,7 +4605,7 @@ function updateDeviceMusicDiagnostics(stateText = null) {
   deviceMusicPhonePositionValue.textContent = phoneRemaining == null ? (phone == null ? '--' : 'syncing') : formatRemainingPosition(phoneRemaining);
   deviceMusicTargetPositionValue.textContent = gameRemaining == null ? (gamePosition == null ? '--' : 'syncing') : formatRemainingPosition(gameRemaining);
   deviceMusicDriftValue.textContent = drift == null ? '--' : `${Math.round(drift * 1000)} ms`;
-  deviceMusicRateValue.textContent = audio ? `${Number(audio.playbackRate || 1).toFixed(5)}x` : '--';
+  deviceMusicRateValue.textContent = audio ? `${Number(mixed == null ? audio.playbackRate || 1 : 1).toFixed(5)}x` : '--';
   deviceMusicFileValue.textContent = state.deviceMusicFileLabel || '--';
   deviceMusicDownloadValue.textContent = deviceMusicDownloadLabel();
   deviceMusicReadyValue.textContent = deviceMusicReadyLabel(audio);
@@ -4684,8 +4714,11 @@ function startDeviceMusicSync(audio) {
   state.deviceMusicSyncTimer = setInterval(() => {
     if (state.deviceMusicAudio !== audio) return;
     if (!['singing', 'song_select'].includes(state.gameState)) return;
-    const drift = syncDeviceMusicAudio(audio, false);
+    let drift = syncDeviceMusicAudio(audio, false);
     state.deviceMusicMix?.align();
+    const mixed = state.deviceMusicMix?.position?.();
+    const target = desiredDeviceMusicPositionSec();
+    if (mixed != null && target != null) drift = target - mixed;
     if (drift != null) {
       setDeviceMusicStatus(`Device music playing. Target drift ${Math.round(drift * 1000)} ms.`, 'state-playing');
     }
