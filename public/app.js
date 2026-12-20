@@ -3796,6 +3796,7 @@ function stopDeviceMusic(status = 'Device music is off.') {
   state.deviceMusicSubscription?.abort();
   state.deviceMusicSubscription = null;
   state.deviceMusicDriftSince = null;
+  state.deviceMusicSoftSince = null;
   if (state.deviceMusicTimer) {
     clearTimeout(state.deviceMusicTimer);
     state.deviceMusicTimer = null;
@@ -3960,7 +3961,7 @@ function updateMusicSource(message) {
 // Keep the dominant track audible until its partner can play in sync.
 // Older hosts and endpoints (0/100) only need one decoder.
 function setupDeviceMusicMix(main, url, source, signal) {
-  let other, gain, failed = false;
+  let other, gain, failed = false, lastSeekMs, mixing;
   function release() {
     if (!other) return;
     main.volume = 1;
@@ -3977,26 +3978,34 @@ function setupDeviceMusicMix(main, url, source, signal) {
       return;
     }
     const error = main.currentTime - other.currentTime;
-    if (Math.abs(error) > 0.045) {
+    const distance = Math.abs(error);
+    // A mobile decoder can take longer to start than the old seek threshold.
+    // Let it play muted and catch up instead of resetting it on every tick.
+    if (distance > 0.045) {
       if (Number.isFinite(other.duration) && main.currentTime >= other.duration) { fail(); return; }
-      main.volume = 1;
-      other.volume = 0;
-      other.currentTime = main.currentTime;
-      return;
+      mixing = false;
+      if (main.volume !== 1) main.volume = 1;
+      if (other.volume !== 0) other.volume = 0;
+      const now = performance.now();
+      if (lastSeekMs == null || (distance > 0.35 && now - lastSeekMs >= 2000)) {
+        lastSeekMs = now;
+        other.currentTime = main.currentTime;
+        return;
+      }
     }
-    // Close small decoder start offsets gradually rather than seeking on
-    // every timer tick. Apply the same game-clock correction to both.
-    const trim = Math.abs(error) < 0.003 ? 0 : Math.max(-0.02, Math.min(0.02, error * 2));
+    const limit = mixing ? 0.02 : 0.12;
+    const trim = distance < 0.005 ? 0 : Math.max(-limit, Math.min(limit, error * 2));
     const rate = main.playbackRate + trim;
-    if (Math.abs(other.playbackRate - rate) > 0.001) other.playbackRate = rate;
+    if (Math.abs(other.playbackRate - rate) > 0.002) other.playbackRate = rate;
     if (other.paused) {
       const pending = other;
       other.play().catch(() => {
         if (other === pending && !main.paused && !main.seeking && main.readyState >= 3) fail();
       });
-    } else if (other.readyState >= 3) {
-      main.volume = gain;
-      other.volume = 1 - gain;
+    } else if (other.readyState >= 3 && (mixing || distance < 0.012)) {
+      mixing = true;
+      if (main.volume !== gain) main.volume = gain;
+      if (other.volume !== 1 - gain) other.volume = 1 - gain;
     }
   }
   function fail() {
@@ -4014,6 +4023,8 @@ function setupDeviceMusicMix(main, url, source, signal) {
     if (other) { align(); return; }
     const partner = new Audio();
     other = partner;
+    lastSeekMs = null;
+    mixing = false;
     // Some mobile browsers ignore per-element volume. Never play two
     // full-volume tracks there.
     partner.volume = 0;
@@ -4488,6 +4499,11 @@ function syncDeviceMusicAudio(audio, force = false) {
   const canInitialSeek = state.deviceMusicInitialSeekPending && (force || !audio.paused || Math.abs(drift) > deviceMusicHardSeekThresholdSec);
   // A single late clock sample or decoder timestamp must not interrupt playback.
   const large = Math.abs(drift) > deviceMusicHardSeekThresholdSec;
+  if (large || Math.abs(drift) < 0.010 || Math.sign(drift) !== state.deviceMusicDriftSign) {
+    state.deviceMusicSoftSince = null;
+  } else {
+    state.deviceMusicSoftSince ??= sampleClientUs;
+  }
   if (!large || Math.sign(drift) !== state.deviceMusicDriftSign) {
     state.deviceMusicDriftSince = null;
   }
@@ -4509,11 +4525,18 @@ function syncDeviceMusicAudio(audio, force = false) {
   } else {
     if (large) return drift;
     resetDeviceMusicPositionAnchor(audio, sampleClientUs, phone);
-    // Keep the decoder at 1x for frame jitter. Once correcting, settle
-    // inside the smaller deadband before returning to normal speed.
-    const rate = audio.playbackRate === 1 && Math.abs(drift) < 0.010
-      ? 1 : deviceMusicPlaybackRateForDrift(drift);
-    if (rate === 1 ? audio.playbackRate !== 1 : Math.abs(audio.playbackRate - rate) >= 0.002) {
+    // Switching in and out of time stretching can itself interrupt output.
+    // Ignore short clock excursions, but recover a real slip immediately.
+    const sustained = state.deviceMusicSoftSince != null &&
+      sampleClientUs - state.deviceMusicSoftSince >= 1_500_000;
+    const correcting = audio.playbackRate !== 1 &&
+      Math.sign(audio.playbackRate - 1) === Math.sign(drift);
+    let rate = 1;
+    if (Math.abs(drift) >= 0.060) rate = deviceMusicPlaybackRateForDrift(drift);
+    else if ((sustained || correcting) && Math.abs(drift) > deviceMusicSoftSyncThresholdSec) {
+      rate += Math.sign(drift) * (Math.abs(drift) >= 0.030 ? 0.03 : 0.01);
+    }
+    if (rate === 1 ? audio.playbackRate !== 1 : Math.abs(audio.playbackRate - rate) >= 0.005) {
       audio.playbackRate = rate;
     }
   }

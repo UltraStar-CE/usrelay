@@ -243,6 +243,21 @@ test('one late clock sample does not seek, sustained drift recovers', () => {
   assert.deepEqual(h.seeks, [10.75]);
 });
 
+test('single-track playback ignores brief clock errors and corrects lasting drift', () => {
+  const h = harness();
+  for (let i = 0; i < 32; ++i) {
+    h.tick(250);
+    h.target(h.position() + (i % 4 < 2 ? 0.025 : -0.025));
+    h.sync();
+    assert.equal(h.audio.playbackRate, 1);
+  }
+  h.target(h.position());
+  h.slip(0.025);
+  for (let i = 0; i < 24; ++i) { h.tick(250); h.sync(); }
+  assert.ok(Math.abs(h.position() - 24) < 0.015);
+  assert.deepEqual(h.seeks, []);
+});
+
 test('the middle K step mixes both tracks and releases the partner at zero or stop', async () => {
   const {context:c,state}=harness();
   const partners=[];
@@ -267,6 +282,23 @@ test('the middle K step mixes both tracks and releases the partner at zero or st
   partner.dispatchEvent(new Event('playing'));
   assert.ok(Math.abs(partner.volume-0.43)<1e-6);
   assert.ok(Math.abs(main.volume-0.57)<1e-6);
+  // Firefox may start the second output over 100 ms late. Re-seeking it
+  // would recreate the output every 250 ms without letting it catch up.
+  partner.currentTime = main.currentTime - 0.12;
+  let position = partner.currentTime, seeks = 0;
+  Object.defineProperty(partner, 'currentTime', {
+    get() { return position; },
+    set(value) { position = value; seeks++; }
+  });
+  for (let i = 0; i < 12; i++) {
+    state.deviceMusicMix.align();
+    if (i === 0) assert.equal(partner.volume, 0);
+    main.currentTime += 0.25;
+    position += 0.25 * partner.playbackRate;
+  }
+  assert.equal(seeks, 0);
+  assert.ok(Math.abs(position - main.currentTime) < 0.005);
+  assert.ok(Math.abs(partner.volume - 0.43) < 1e-6);
   main.paused=true; main.dispatchEvent(new Event('pause'));
   assert.equal(partner.paused,true);
   state.currentSongMessage.vocalsPercent=0; state.deviceMusicMix.update();
