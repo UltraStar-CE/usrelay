@@ -3,40 +3,170 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import test from 'node:test';
 const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
-function harness() {
-  let now = 10000, target = 20;
-  const audio = { readyState: 4, currentTime: 10, playbackRate: 1, seeking: false };
-  const state = { deviceMusicAudio: audio, deviceMusicInitialSeekPending: false };
-  const context = vm.createContext({ state, performance: { now: () => now },
-    HTMLMediaElement: { HAVE_METADATA: 1 }, clientNowUs: () => now * 1000,
-    stopDeviceMusicAtGameEnd: () => false, desiredDeviceMusicPositionSec: () => target,
-    clampDeviceMusicPosition: (_a,p) => p, estimateDeviceMusicPhonePositionSec: a => a.currentTime,
-    canSeekDeviceMusic: () => true, resetDeviceMusicPositionAnchor() {} });
-  vm.runInContext(app.slice(app.indexOf('const deviceMusicNominalPlaybackRate'), app.indexOf('const deviceMusicAnchorSnapThresholdSec')) +
-    app.slice(app.indexOf('function deviceMusicPlaybackRateForDrift('), app.indexOf('function startDeviceMusicSync(')), context);
-  return { audio, state, context, tick: ms => { now += ms; }, target: n => { target = n; } };
+
+function section(start, end) {
+  const from = app.indexOf(start), to = app.indexOf(end, from);
+  assert.ok(from >= 0 && to > from, start);
+  return app.slice(from, to);
 }
-test('large drift recovers after startup, without overlapping decoder seeks or repeated seek storms', () => {
+
+function harness() {
+  let now = 10000, position = 10, resolution = 0;
+  const seeks = [];
+  const audio = {
+    readyState: 4, duration: 600, playbackRate: 1, paused: false, seeking: false,
+    get currentTime() { return resolution ? Math.round(position / resolution) * resolution : position; },
+    set currentTime(value) { position = value; seeks.push(value); },
+    pause() { this.paused = true; }
+  };
+  const state = {
+    deviceMusicAudio: audio, deviceMusicKey: 'song:1', gameState: 'singing',
+    songSeq: 1, playerId: 1, songMediaRate: 1, hostSongStartUs: 1000000,
+    settings: { playMusicOnDevice: true, targetDriftMs: 0 },
+    clock: { synced: true, offsetUs: 1000000 }
+  };
+  const context = vm.createContext({ state, performance: { now: () => now },
+    HTMLMediaElement: { HAVE_METADATA: 1, HAVE_FUTURE_DATA: 3 }, clientNowUs: () => now * 1000,
+    setDeviceMusicStatus() {}, updateSongProgressView() {}, keepDeviceMusicPlaying() {},
+    clearPitchQueue() {}, clearInterval() {}, clearTimeout() {} });
+  vm.runInContext([
+    section('const deviceMusicOutputLeadSec', 'const deviceMusicDecoderTimeoutMs'),
+    app.match(/const songMediaDiscontinuityThresholdSec = .*?;/)[0],
+    section('function noteSongDurationFromMessage(', 'function currentSongProgressSnapshot('),
+    section('function pauseDeviceMusicBuffered(', 'function findSongForDeviceMusic('),
+    section('function deviceMusicTargetKey(', 'function clearPitchQueue('),
+    section('function currentGameAudioPositionSec(', 'function updateLyricSyncPoints('),
+    section('function updateSongMediaAnchor(', 'function deviceMusicReadyLabel('),
+    section('function clampDeviceMusicPosition(', 'function startDeviceMusicSync('),
+    section('function reconcileDeviceMusic(', 'function activateDeviceMusic('),
+    section('function hostClockEstimateUs(', 'function resetClockSync('),
+    'function receivePosition(message) {' + section("if (message.type === 'song.position') {", "if (message.type === 'song.lyrics') {") + '}'
+  ].join('\n'), context);
+  return { audio, state, context, seeks, tick(ms, speed = 1) {
+    now += ms;
+    if (!audio.paused) position += ms / 1000 * audio.playbackRate * speed;
+  }, target(seconds, hostStateUs = now * 1000 + state.clock.offsetUs) {
+    state.scoreSnapshot = { songSeq: 1, mediaStartUs: seconds * 1e6, hostStateUs };
+    context.updateSongClockFromMessage(state.scoreSnapshot, 'score.snapshot');
+  }, slip(seconds) { position -= seconds; }, quantize(seconds) { resolution = seconds; },
+  position: () => position, sync: () => context.syncDeviceMusicAudio(audio) };
+}
+
+test('seek recovery respects decoder activity and cooldown', () => {
   const h = harness();
-  h.context.syncDeviceMusicAudio(h.audio);
-  assert.equal(h.audio.currentTime, 20, 'late buffering can recover after the initial seek');
-  h.target(30); h.audio.seeking = true;
-  assert.equal(h.context.syncDeviceMusicAudio(h.audio), null);
-  assert.equal(h.audio.currentTime, 20);
-  h.audio.seeking = false; h.tick(1000);
-  h.context.syncDeviceMusicAudio(h.audio);
-  assert.equal(h.audio.currentTime, 20, 'cooldown prevents chasing a moving target');
-  h.tick(1000); h.context.syncDeviceMusicAudio(h.audio);
-  assert.equal(h.audio.currentTime, 30);
+  h.target(20); h.sync();
+  h.audio.seeking = true;
+  assert.equal(h.sync(), null);
+  h.audio.seeking = false;
+  h.tick(1000); h.target(30); h.sync();
+  assert.deepEqual(h.seeks, [20]);
+  h.tick(1000); h.sync();
+  assert.deepEqual(h.seeks, [20, 31]);
 });
-test('small drift uses bounded rate correction; in-sync playback runs at exactly normal speed', () => {
+
+test('small drift changes rate within bounds, without seeking', () => {
   const h = harness();
-  assert.equal(h.context.deviceMusicPlaybackRateForDrift(0), 1);
-  assert.equal(h.context.deviceMusicPlaybackRateForDrift(0.005), 1);
-  assert.ok(h.context.deviceMusicPlaybackRateForDrift(0.1) > 1);
-  assert.ok(h.context.deviceMusicPlaybackRateForDrift(-0.1) < 1);
-  assert.equal(h.context.deviceMusicPlaybackRateForDrift(10), 1.06);
-  assert.equal(h.context.deviceMusicPlaybackRateForDrift(-10), 0.94);
-  h.target(10.1); h.context.syncDeviceMusicAudio(h.audio);
-  assert.equal(h.audio.currentTime, 10, 'small errors do not seek');
+  const rate = h.context.deviceMusicPlaybackRateForDrift;
+  assert.equal(rate(0.005), 1);
+  assert.equal(rate(10), 1.06);
+  assert.equal(rate(-10), 0.94);
+  h.target(10.1); h.sync();
+  assert.ok(h.audio.playbackRate > 1);
+  assert.equal(h.seeks.length, 0);
+});
+
+test('recover unreported decoder slips in both directions', () => {
+  for (const slip of [0.08, 0.18, -0.2]) {
+    const h = harness();
+    h.target(10); h.sync(); h.slip(slip);
+    for (let i = 0; i < 24; i++) { h.tick(250); h.sync(); }
+    assert.ok(Math.abs(h.position() - 16) < 0.015, String(slip));
+    assert.deepEqual(h.seeks, []);
+  }
+});
+
+test('four minutes with clock skew or coarse browser timestamps', () => {
+  for (const [speed, resolution] of [[1, 0], [1.0001, 0], [1, 0.1]]) {
+    const h = harness();
+    h.quantize(resolution); h.target(10); h.sync();
+    for (let i = 1; i <= 960; ++i) {
+      h.tick(250, speed); h.sync();
+      assert.ok(Math.abs(h.position() - (10 + i / 4)) < 0.015);
+      assert.ok(Math.abs(h.audio.playbackRate - 1) < 0.02);
+    }
+    assert.deepEqual(h.seeks, []);
+  }
+});
+
+test('reconciliation cannot replay a cached start after a seek', () => {
+  const h = harness();
+  h.state.currentSongMessage = { songSeq: 1, hostStateUs: 1000000, mediaStartUs: 0 };
+  h.target(10);
+  const seek = { type: 'song.position', reason: 'seek', songSeq: 1, hostStateUs: 11000000, mediaStartUs: 40000000 };
+  h.context.receivePosition(seek);
+  for (let i = 1; i <= 6; i++) {
+    for (let j = 0; j < 4; j++) { h.tick(250); h.sync(); }
+    h.target(40 + i);
+    h.context.reconcileDeviceMusic();
+    assert.equal(h.position(), 40 + i);
+  }
+  h.context.receivePosition(seek);
+  assert.deepEqual(h.seeks, [40]);
+});
+
+test('an explicit second seek can follow immediately, even across a pause', () => {
+  const h = harness();
+  h.target(10);
+  const seek = { type: 'song.position', reason: 'seek', songSeq: 1, hostStateUs: 11000000, mediaStartUs: 40000000 };
+  h.context.receivePosition(seek);
+  h.state.gameState = 'paused'; h.audio.paused = true;
+  h.tick(100);
+  h.context.receivePosition({ ...seek, hostStateUs: 11100000, mediaStartUs: 5000000 });
+  h.tick(500);
+  assert.equal(h.context.currentGameAudioPositionSec(), 5);
+  assert.deepEqual(h.seeks, [40, 5]);
+});
+
+test('no rewind on expired preview or missing clock, and late clock sync accounts for transit', () => {
+  const h = harness();
+  h.state.clock.synced = false;
+  h.target(10, 10900000);
+  assert.equal(h.sync(), null);
+  h.state.clock.synced = true;
+  assert.equal(h.context.currentGameAudioPositionSec(), 10.1);
+  h.state.gameState = 'song_select';
+  h.state.selectPreviewSongId = 1;
+  h.state.selectPreviewAnchorSec = 10;
+  h.state.selectPreviewAnchorClientUs = 10000000;
+  h.state.selectPreviewAnchorExpiresMs = 10100;
+  h.tick(250);
+  assert.equal(h.sync(), null);
+  assert.deepEqual(h.seeks, []);
+});
+
+test('periodic host jitter and late samples do not move playback to stale positions', () => {
+  const h = harness();
+  h.target(10);
+  for (let i = 1; i <= 160; i++) {
+    h.tick(250);
+    const expected = 10 + i / 4;
+    h.target(expected + (i % 2 ? 0.025 : -0.025));
+    h.sync();
+    assert.ok(Math.abs(h.position() - expected) < 0.01);
+  }
+  h.target(12, 13000000);
+  assert.ok(Math.abs(h.context.currentGameAudioPositionSec() - 50) < 0.01);
+  assert.deepEqual(h.seeks, []);
+});
+
+test('manual output offset stays separate from microphone timing', () => {
+  const h = harness();
+  h.target(10);
+  h.state.hostScoringStartUs = 111000;
+  h.state.settings.micDelayMs = 80;
+  h.state.settings.targetDriftMs = 100;
+  h.sync();
+  assert.ok(h.audio.playbackRate > 1);
+  assert.equal(h.state.hostScoringStartUs, 111000);
+  assert.equal(h.state.settings.micDelayMs, 80);
 });

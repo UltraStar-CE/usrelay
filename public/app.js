@@ -56,10 +56,12 @@ const avatarUploadTargetBytes = 320 * 1024;
 const deviceMusicOutputLeadSec = 0;
 const deviceMusicNominalPlaybackRate = 1;
 const deviceMusicHardSeekThresholdSec = 0.25;
-const deviceMusicSoftSyncThresholdSec = 0.010;
+const deviceMusicSoftSyncThresholdSec = 0.005;
 const deviceMusicRateCurveScaleSec = 0.75;
 const deviceMusicMaxPlaybackRateDeviation = 0.06;
-const deviceMusicAnchorSnapThresholdSec = 0.30;
+const deviceMusicObservationWeight = 0.25;
+const deviceMusicClockSmoothingUs = 500_000;
+const deviceMusicClockJumpUs = 80_000;
 const deviceMusicDecoderTimeoutMs = 3500;
 const deviceMusicDecoderMaxRetries = 3;
 const clockSampleWindowSize = 9;
@@ -168,7 +170,8 @@ const state = {
   deviceMusicSyncTimer: null,
   deviceMusicSongSeq: null,
   deviceMusicSongId: null,
-  deviceMusicInitialLeadUntilMs: 0,
+  deviceMusicLastSeekMs: null,
+  deviceMusicClock: null,
   deviceMusicInitialSeekPending: false,
   deviceMusicFileLabel: null,
   deviceMusicDownloadLoadedBytes: 0,
@@ -3820,7 +3823,7 @@ function stopDeviceMusic(status = 'Device music is off.') {
   state.deviceMusicDownloadTotalBytes = null;
   state.deviceMusicMediaInfo = null;
   state.deviceMusicExtensionFallbacks = null;
-  state.deviceMusicInitialLeadUntilMs = 0;
+  state.deviceMusicLastSeekMs = null;
   state.deviceMusicInitialSeekPending = false;
   state.deviceMusicKey = null;
   state.deviceMusicBlocked = false;
@@ -3967,6 +3970,7 @@ function hostTimestampToClientUs(hostUs) {
 }
 
 function resetSongMediaClock() {
+  state.deviceMusicClock = null;
   state.songMediaAnchorSec = null;
   state.songMediaAnchorClientUs = null;
   state.songMediaRate = 1;
@@ -4011,7 +4015,13 @@ function updateMicTransportStatus(force = false) {
 
 function currentGameAudioPositionSec(clientUs = clientNowUs()) {
   if (state.gameState === 'song_select') return currentSelectPreviewPositionSec(clientUs);
-  return currentSongPositionSec(clientUs);
+  // Keep the host sample in host time, even if it arrived before clock sync.
+  // Lyric line changes must not move the audio playhead.
+  const sample = state.deviceMusicClock;
+  if (!sample) return currentSongPositionSec(clientUs);
+  if (!state.clock.synced || sample.songSeq !== state.songSeq) return null;
+  const elapsedUs = state.gameState === 'paused' ? 0 : hostClockEstimateUs(clientUs) - sample.hostUs;
+  return Math.max(0, (sample.mediaUs + elapsedUs) / 1_000_000);
 }
 
 function updateLyricSyncPoints(message = {}) {
@@ -4117,6 +4127,20 @@ function updateSongClockFromMessage(message = {}, source = '') {
 
   const mediaStartUs = Number(message.mediaStartUs);
   if (Number.isFinite(mediaStartUs) && mediaStartUs >= 0) {
+    const hostUs = Number(message.hostStateUs);
+    const previous = state.deviceMusicClock;
+    if (Number.isFinite(hostUs) && hostUs > 0 &&
+        (!previous || previous.songSeq !== state.songSeq || hostUs >= previous.hostUs)) {
+      let mediaUs = mediaStartUs;
+      // Smooth frame-time noise in periodic samples, never a seek or transition.
+      if (previous?.songSeq === state.songSeq && state.gameState === 'singing' &&
+          (source === 'score.snapshot' || source === 'song.lyrics')) {
+        const elapsed = hostUs - previous.hostUs;
+        const error = mediaStartUs - (previous.mediaUs + elapsed);
+        if (Math.abs(error) < deviceMusicClockJumpUs) mediaUs -= error * Math.exp(-elapsed / deviceMusicClockSmoothingUs);
+      }
+      state.deviceMusicClock = { songSeq: state.songSeq, hostUs, mediaUs };
+    }
     state.mediaStartUs = mediaStartUs;
     updateSongMediaAnchor(message, source);
   }
@@ -4151,7 +4175,7 @@ function updateSongClockFromMessage(message = {}, source = '') {
 
 function desiredDeviceMusicPositionSec(clientUs = clientNowUs()) {
   const position = currentGameAudioPositionSec(clientUs);
-  if (position == null) return 0;
+  if (position == null) return null;
   return Math.max(0, position + deviceMusicOutputLeadSec + state.settings.targetDriftMs / 1000);
 }
 
@@ -4200,10 +4224,11 @@ function estimateDeviceMusicPhonePositionSec(audio, clientUs = clientNowUs()) {
   const elapsedSec = Math.max(0, (clientUs - state.deviceMusicPositionAnchorClientUs) / 1_000_000);
   const rate = Number.isFinite(audio.playbackRate) && audio.playbackRate > 0 ? audio.playbackRate : 1;
   const projected = state.deviceMusicPositionAnchorSec + elapsedSec * rate;
-  if (Math.abs(observed - projected) > deviceMusicAnchorSnapThresholdSec) {
-    return resetDeviceMusicPositionAnchor(audio, clientUs, observed);
-  }
-  return projected;
+  // currentTime can be rounded. Feed back part of each observation instead
+  // of integrating the requested rate forever after a short decoder stall.
+  const error = observed - projected;
+  if (Math.abs(error) > deviceMusicHardSeekThresholdSec) return observed;
+  return projected + error * deviceMusicObservationWeight;
 }
 
 function deviceMusicReadyLabel(audio) {
@@ -4344,31 +4369,28 @@ function syncDeviceMusicAudio(audio, force = false) {
   if (stopDeviceMusicAtGameEnd(audio)) return null;
   const sampleClientUs = clientNowUs();
   const desiredMedia = desiredDeviceMusicPositionSec(sampleClientUs);
+  if (desiredMedia == null) return null;
   const desired = clampDeviceMusicPosition(audio, desiredMedia);
   const phone = estimateDeviceMusicPhonePositionSec(audio, sampleClientUs);
   if (phone == null) return null;
   const drift = desired - phone;
-  const canInitialSeek = state.deviceMusicInitialSeekPending && (force || Math.abs(drift) > deviceMusicHardSeekThresholdSec);
+  const canInitialSeek = state.deviceMusicInitialSeekPending && (force || !audio.paused || Math.abs(drift) > deviceMusicHardSeekThresholdSec);
   const canRecoverSeek = Math.abs(drift) > deviceMusicHardSeekThresholdSec &&
     performance.now() - (state.deviceMusicLastSeekMs ?? -Infinity) >= 2000;
-  if (canInitialSeek || canRecoverSeek) {
-    if (canSeekDeviceMusic(audio, desired)) {
-      try {
-        audio.currentTime = desired;
-        audio.playbackRate = deviceMusicNominalPlaybackRate;
-        resetDeviceMusicPositionAnchor(audio, sampleClientUs, desired);
-        state.deviceMusicInitialSeekPending = false;
-        state.deviceMusicLastSeekMs = performance.now();
-      } catch {
-        return null;
-      }
-    } else {
-      resetDeviceMusicPositionAnchor(audio, sampleClientUs, phone);
-      audio.playbackRate = deviceMusicPlaybackRateForDrift(drift);
+  if ((canInitialSeek || canRecoverSeek) && canSeekDeviceMusic(audio, desired)) {
+    try {
+      audio.currentTime = desired;
+      audio.playbackRate = deviceMusicNominalPlaybackRate;
+      resetDeviceMusicPositionAnchor(audio, sampleClientUs, desired);
+      state.deviceMusicInitialSeekPending = false;
+      state.deviceMusicLastSeekMs = performance.now();
+    } catch {
+      return null;
     }
   } else {
     resetDeviceMusicPositionAnchor(audio, sampleClientUs, phone);
-    audio.playbackRate = deviceMusicPlaybackRateForDrift(drift);
+    const rate = deviceMusicPlaybackRateForDrift(drift);
+    if (audio.playbackRate !== rate) audio.playbackRate = rate;
   }
   return drift;
 }
@@ -4449,7 +4471,6 @@ function maybeStartDeviceMusic(message = {}) {
   if (state.hostRecovering) return;
   if (!state.settings.playMusicOnDevice) return;
   if (!['song_select', 'singing'].includes(state.gameState)) return;
-  if (message && Object.keys(message).length) updateSongClockFromMessage(message, message.type || 'device music');
   if (state.gameState === 'song_select') {
     if (deviceMusicTargetKey() === 'select:-1') {
       setDeviceMusicStatus('Device music enabled. Waiting for selected song.', 'state-buffering');
@@ -4591,7 +4612,6 @@ async function startDeviceMusic(message = {}, recoveryAttempt = 0, extensionAtte
   if (!state.settings.playMusicOnDevice) return;
   if (!['song_select', 'singing'].includes(state.gameState)) return;
   if (recoveryAttempt === 0 && extensionAttempt === 0) state.deviceMusicStickyErrorText = null;
-  if (message && Object.keys(message).length) updateSongClockFromMessage(message, message.type || 'device music');
   const isSongSelectPreview = state.gameState === 'song_select';
   if (!state.roomId || (!isSongSelectPreview && (!state.hostSongStartUs || !state.clock.synced))) {
     setDeviceMusicStatus(state.hostSongStartUs ? 'Device music waiting for clock sync.' : 'Device music waiting for song clock.', 'state-buffering');
@@ -4662,7 +4682,7 @@ async function startDeviceMusic(message = {}, recoveryAttempt = 0, extensionAtte
   state.deviceMusicAudio = audio;
   state.deviceMusicObjectUrl = null;
   state.deviceMusicSongId = songId;
-  state.deviceMusicInitialLeadUntilMs = performance.now() + 4_000;
+  state.deviceMusicLastSeekMs = null;
   state.deviceMusicInitialSeekPending = true;
   resetDeviceMusicPositionAnchor(audio);
   setDeviceMusicStatus('Device music stream loading. Preparing playback.', 'state-buffering');
@@ -4887,6 +4907,7 @@ function reconcileDeviceMusic() {
       return;
     }
     if (currentSelectPreviewPositionSec() == null) {
+      if (state.deviceMusicAudio && !state.deviceMusicAudio.paused) pauseDeviceMusicBuffered();
       setDeviceMusicStatus(state.deviceMusicAbortController
         ? `Device music downloading ${deviceMusicDownloadLabel()}.`
         : 'Device music downloaded. Waiting for game preview.', 'state-buffering');
@@ -4898,9 +4919,7 @@ function reconcileDeviceMusic() {
   }
 
   if (!['singing', 'paused'].includes(state.gameState)) return;
-  if (state.currentSongMessage) updateSongClockFromMessage(state.currentSongMessage, 'current song');
-  if (state.scoreSnapshot) updateSongClockFromMessage(state.scoreSnapshot, 'score.snapshot');
-
+  // Incoming events already set the clock. Replaying a cached start undoes seeks.
   const now = performance.now();
   if (!state.hostSongStartUs) {
     if (now - state.deviceMusicLastStateRequestMs > 2000) {
@@ -5933,6 +5952,7 @@ async function handleMessage(message) {
 
   if (message.type === 'score.snapshot') {
     const activeSongSeq = state.songSeq;
+    if (activeSongSeq && message.songSeq && Number(message.songSeq) !== activeSongSeq) return;
     state.scoreSnapshot = message;
     updateSongClockFromMessage(message, 'score.snapshot');
     const scores = Array.isArray(message.players) ? message.players : [];
@@ -5951,6 +5971,11 @@ async function handleMessage(message) {
   }
 
   if (message.type === 'song.position') {
+    if (message.songSeq && state.songSeq && Number(message.songSeq) !== state.songSeq) return;
+    if (state.deviceMusicClock?.songSeq === state.songSeq &&
+        Number(message.hostStateUs) < state.deviceMusicClock.hostUs) return;
+    // A real user seek can happen inside the decoder recovery cooldown.
+    if (message.reason === 'seek' && state.deviceMusicAudio) state.deviceMusicInitialSeekPending = true;
     updateSongClockFromMessage(message, 'song.position');
     if (state.deviceMusicAudio && state.settings.playMusicOnDevice) {
       forceDeviceMusicSeekToGame(state.deviceMusicAudio);
