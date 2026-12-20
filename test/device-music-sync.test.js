@@ -310,24 +310,35 @@ test('the middle K step mixes both tracks and releases the partner at zero or st
   assert.equal(state.deviceMusicMix,null);
 });
 
-test('a decoded K pair shares one render frame and survives gain-only switches', async () => {
+test('a delayed Firefox tap unlocks the pair and K endpoints use native tracks', async () => {
   const {context:c,state} = harness();
   const starts = [], gains = [], requests = [];
-  let stopped = 0, closed = false, now = 5, target = 50;
+  let stopped = 0, now = 5, target = 50, context, partner;
   const controller = new AbortController();
   const main = Object.assign(new EventTarget(), {
     volume:1, readyState:4, duration:300, paused:false, currentTime:50, playbackRate:1
   });
-  state.currentSongMessage = {songSeq:1, audioSource:'audio', vocalsPercent:100};
+  state.currentSongMessage = {songSeq:1, audioSource:'audio', vocalsPercent:100, canPreloadMix:true};
   Object.assign(c, {desiredDeviceMusicPositionSec:()=>target, URL, location:{href:'https://example.test/'},
     fetch:async url => {
       requests.push(url.searchParams.get('audioSource'));
       return {ok:true,headers:{get:()=>100},arrayBuffer:async()=>new ArrayBuffer(100)};
     },
+    Audio:class extends EventTarget {
+      constructor(){super();partner=this;}
+      readyState=4;paused=true;currentTime=50;playbackRate=1;
+      load(){}
+      removeAttribute(){this.src='';}
+      pause(){this.paused=true;}
+      async play(){this.paused=false;}
+    },
     AudioContext:class {
+      constructor(){context=this;}
+      async resume(){}
+      async suspend(){this.state='suspended';}
       get currentTime(){return now;}
       outputLatency=0.075;
-      state='running';
+      state='suspended';
       async decodeAudioData(){return {duration:300};}
       createGain(){
         const gain = {setTargetAtTime(v){this.value=v;},setValueAtTime(){},linearRampToValueAtTime(){}};
@@ -337,28 +348,30 @@ test('a decoded K pair shares one render frame and survives gain-only switches',
       createBufferSource(){
         return {connect(){},playbackRate:{},start(...args){starts.push(args);},stop(){stopped++;}};
       }
-      async close(){closed=true;}
+
     }
   });
   c.setupDeviceMusicMix(main,'/api/game-audio?songId=7&songSeq=1','audio',controller.signal);
-  assert.equal(requests.length,0);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(state.deviceMusicMix.waiting(), true);
+  assert.equal(starts.length,0);
+  assert.equal(main.volume,1);
   function set(percent) {
     Object.assign(state.currentSongMessage,{audioSource:percent<50?'instrumental':'audio',vocalsPercent:percent});
     state.deviceMusicMix.update();
     assert.equal(c.deviceMusicTargetKey(),'song:1:audio');
   }
   set(43);
-  assert.equal(main.volume,1);
-  await new Promise(resolve=>setImmediate(resolve));
+  now += 3;
+  context.state = 'running';
+  state.deviceMusicMix.align();
   assert.equal(main.volume,0);
+  assert.equal(partner.volume,0);
   main.playbackRate = 1.06;
   state.deviceMusicMix.align();
-  for (const percent of [43,0,100,43]) {
-    set(percent);
-    assert.deepEqual(gains.slice(0,2).map(g=>g.value),[percent/100,1-percent/100]);
-  }
+  assert.deepEqual(gains.slice(0,2).map(g=>g.value),[0.43,1-0.43]);
   assert.deepEqual(requests,['audio','instrumental']);
-  assert.deepEqual(starts,[[5.025,50.1],[5.025,50.1]]);
+  assert.deepEqual(starts,[[8.025,50.1],[8.025,50.1]]);
   const mix = state.deviceMusicMix;
   assert.ok(Math.abs(mix.position() - target) < 1e-6);
   // A muted element stalling or jumping must not restart the real output.
@@ -376,8 +389,21 @@ test('a decoded K pair shares one render frame and survives gain-only switches',
   assert.equal(starts.length,4);
   assert.deepEqual(starts[2],starts[3]);
   assert.ok(Math.abs(mix.position() - target) < 1e-6);
-  controller.abort();
+  main.currentTime = partner.currentTime = target;
+  set(0);
   assert.equal(stopped,4);
-  assert.equal(closed,true);
+  assert.equal(mix.position(),null);
+  assert.equal(main.volume,0);
+  assert.equal(partner.volume,1);
+  set(100);
+  assert.equal(main.volume,1);
+  assert.equal(partner.paused,true);
+  assert.equal(starts.length,4);
+  set(43);
+  assert.equal(starts.length,6);
+  assert.equal(main.volume,0);
+  controller.abort();
+  assert.equal(stopped,6);
+  assert.equal(context.state,'suspended');
   assert.equal(main.volume,1);
 });
