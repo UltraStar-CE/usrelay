@@ -829,3 +829,24 @@ test('Party reserves an offline mic through mode changes and capacity edits', {t
     playerId:identity.playerId, playerToken:identity.playerToken});
   assert.equal((await resumed.read('client.joined')).slot, 0);
 });
+
+test('local HTTP playback preserves a ranged response across multiple WebSocket chunks',
+  {timeout:10000}, async t => {
+    const {createRoom,port} = await startRelay(t);
+    const {host,room} = await createRoom();
+    const data = Buffer.alloc(512*1024);
+    for(let i=0;i<data.length;i++) data[i]=(i*7+i%241)%256;
+    const pending = fetch(`http://127.0.0.1:${port}/api/game-audio?roomId=${room.roomId}&songId=12`,
+      {headers:{Range:'bytes=0-524287'}});
+    const {requestId,rangeEnd} = await host.read('song.preview.request');
+    assert.equal(rangeEnd, data.length-1);
+    host.send({type:'song.preview.meta',requestId,statusCode:206,contentLength:data.length,
+      contentRange:'bytes 0-524287/1048576'});
+    for(let i=0;i<data.length;i+=16384) {
+      host.send({type:'song.preview.chunk',requestId,data:data.subarray(i,i+16384).toString('base64')});
+    }
+    host.send({type:'song.preview.end',requestId});
+    const result = await pending;
+    assert.equal(result.status,206);
+    assert.ok(Buffer.from(await result.arrayBuffer()).equals(data));
+  });

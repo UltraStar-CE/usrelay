@@ -1475,31 +1475,26 @@ function cancelPreviewRequest(requestId, reason = 'cancelled') {
 }
 
 function flushPreviewQueue(requestId, request) {
-  if (!request || request.flushing) return;
-  request.flushing = true;
-  try {
-    while (request.queue.length > 0) {
-      const chunk = request.queue[0];
-      const canContinue = request.res.write(chunk);
-      if (!canContinue) return;
-      request.queuedBytes -= chunk.length;
-      request.queue.shift();
-    }
-  } finally {
-    request.flushing = false;
+  if (!request || request.res.destroyed) return;
+  request.blocked = false;
+  while (request.queue.length > 0) {
+    // write(false) has accepted the current chunk. Pause before the next one.
+    const chunk = request.queue.shift();
+    request.queuedBytes -= chunk.length;
+    request.blocked = !request.res.write(chunk);
+    if (request.blocked) break;
   }
+  if (request.hostEnded && !request.queue.length) endPreviewRequest(requestId, 200, '');
 }
 
 function writePreviewChunk(requestId, request, chunk) {
-  if (!request || request.res.destroyed) return;
-  if (request.queue.length > 0) {
-    request.queue.push(chunk);
-    request.queuedBytes += chunk.length;
-  } else {
-    const canContinue = request.res.write(chunk);
-    if (canContinue) return;
-    request.queue.push(Buffer.alloc(0));
+  if (!request || request.res.destroyed || request.hostEnded) return;
+  if (!request.blocked) {
+    request.blocked = !request.res.write(chunk);
+    return;
   }
+  request.queue.push(chunk);
+  request.queuedBytes += chunk.length;
 
   if (request.queuedBytes > 2 * 1024 * 1024) {
     cancelPreviewRequest(requestId, 'http_backpressure');
@@ -1558,7 +1553,8 @@ function handlePreviewHostMessage(room, msg) {
   }
 
   if (msg.type === 'song.preview.end') {
-    endPreviewRequest(requestId, 200, '');
+    request.hostEnded = true;
+    if (!request.queue.length) endPreviewRequest(requestId, 200, '');
     return true;
   }
 
@@ -3458,7 +3454,8 @@ const server = http.createServer((req, res) => {
       started: false,
       queue: [],
       queuedBytes: 0,
-      flushing: false
+      blocked: false,
+      hostEnded: false
     });
     res.on('drain', () => flushPreviewQueue(requestId, previewRequests.get(requestId)));
     res.on('close', () => {
