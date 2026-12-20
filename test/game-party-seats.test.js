@@ -57,6 +57,31 @@ async function startRelay(t, env = {}) {
   return {open, createRoom, phone, port};
 }
 
+test('phone audio follows the active game source on late join and rejects stale source requests',
+  {timeout:10000}, async t => {
+    const {createRoom,phone,port}=await startRelay(t);
+    const {host,room}=await createRoom();
+    host.send({type:'song.started',songSeq:8,songId:11,audioSource:'audio'});
+    host.send({type:'score.snapshot',songSeq:8,players:[],audioSource:'instrumental'});
+    host.send({type:'score.snapshot',songSeq:7,players:[],audioSource:'audio'});
+    const {client}=await phone(room,'Radio listener',0,'radio');
+    assert.equal((await client.read('song.started')).audioSource,'instrumental');
+    const url=`http://127.0.0.1:${port}/api/game-audio?roomId=${room.roomId}&songId=11`;
+    assert.equal((await fetch(url+'&songSeq=7&audioSource=instrumental')).status,404);
+    assert.equal((await fetch(url+'&songSeq=8&audioSource=audio')).status,404);
+    const pending=fetch(url+'&songSeq=8&audioSource=instrumental');
+    const req=await host.read('song.preview.request');
+    assert.equal(req.songSeq,8);
+    assert.equal(req.audioSource,'instrumental');
+    host.send({type:'song.preview.error',requestId:req.requestId});
+    assert.equal((await pending).status,404);
+    const legacy=fetch(url);
+    const fallback=await host.read('song.preview.request',m=>m.requestId!==req.requestId);
+    assert.equal(fallback.audioSource,undefined);
+    host.send({type:'song.preview.error',requestId:fallback.requestId});
+    assert.equal((await legacy).status,404);
+  });
+
 test('wide phone mic slots negotiate at handshake and keep the assigned lane during PCM and calibration',
   {timeout:10000}, async t => {
     const {open, createRoom, phone} = await startRelay(t);
@@ -232,8 +257,8 @@ test('a phone can claim the last seat in a full 24-by-24 desktop roster',{timeou
   const {host,room} = await createRoom();
   const seats = Array.from({length:24},(_,team)=>Array.from({length:24},(_,seat)=>({
     seatId:`${team+1}/${seat+1}`,
-    teamName:`Team ${team+1} ${'♫'.repeat(12)}`,
-    name:`Singer ${seat+1} ${'♫'.repeat(12)}`,
+    teamName:`Team ${team+1} ${'â™«'.repeat(12)}`,
+    name:`Singer ${seat+1} ${'â™«'.repeat(12)}`,
     playerId:''
   }))).flat();
   const roster = {type:'party.seats',revision:1,seats};
@@ -829,28 +854,3 @@ test('Party reserves an offline mic through mode changes and capacity edits', {t
     playerId:identity.playerId, playerToken:identity.playerToken});
   assert.equal((await resumed.read('client.joined')).slot, 0);
 });
-
-test('phone audio follows the active game source on late join and rejects stale source requests',
-  {timeout:10000}, async t => {
-    const {createRoom,phone,port}=await startRelay(t);
-    const {host,room}=await createRoom();
-    host.send({type:'song.started',songSeq:8,songId:11,audioSource:'audio'});
-    host.send({type:'score.snapshot',songSeq:8,players:[],audioSource:'instrumental'});
-    host.send({type:'score.snapshot',songSeq:7,players:[],audioSource:'audio'});
-    const {client}=await phone(room,'Radio listener',0,'radio');
-    assert.equal((await client.read('song.started')).audioSource,'instrumental');
-    const url=`http://127.0.0.1:${port}/api/game-audio?roomId=${room.roomId}&songId=11`;
-    assert.equal((await fetch(url+'&songSeq=7&audioSource=instrumental')).status,404);
-    assert.equal((await fetch(url+'&songSeq=8&audioSource=audio')).status,404);
-    const pending=fetch(url+'&songSeq=8&audioSource=instrumental');
-    const req=await host.read('song.preview.request');
-    assert.equal(req.songSeq,8);
-    assert.equal(req.audioSource,'instrumental');
-    host.send({type:'song.preview.error',requestId:req.requestId});
-    assert.equal((await pending).status,404);
-    const legacy=fetch(url);
-    const fallback=await host.read('song.preview.request',m=>m.requestId!==req.requestId);
-    assert.equal(fallback.audioSource,undefined);
-    host.send({type:'song.preview.error',requestId:fallback.requestId});
-    assert.equal((await legacy).status,404);
-  });
