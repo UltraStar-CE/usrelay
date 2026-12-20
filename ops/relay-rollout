@@ -13,12 +13,24 @@ n=s.get("rooms")
 if s.get("ok") is not True or type(n)!=int or n<0: sys.exit(1)
 r=s.get("release","legacy")
 if r!="legacy" and not re.fullmatch("[0-9a-f]{40}",r): sys.exit(1)
-print(r,n)'
+busy=s.get("occupiedRooms",n)
+if r=="legacy" and n:
+    from urllib.request import urlopen
+    with urlopen("http://127.0.0.1:8080/debug/rooms",timeout=3) as response:
+        rooms=json.load(response)["rooms"]
+    if not isinstance(rooms,list) or len(rooms)!=n: sys.exit(1)
+    busy=0
+    for room in rooms:
+        players=room["players"]
+        if not isinstance(players,list): sys.exit(1)
+        if players: busy+=1
+if type(busy)!=int or not 0<=busy<=n: sys.exit(1)
+print(r,busy)'
 }
 idle() {
   local state
   state=$(health) || return 1
-  [[ $state == "$1 0" ]] || { echo "Deferred: $state (release and open rooms)" >&2; return 75; }
+  [[ $state == "$1 0" ]] || { echo "Deferred: $state (release and occupied rooms)" >&2; return 75; }
 }
 point() {
   printf '%s\n' "$1" > current.new

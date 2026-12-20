@@ -19,7 +19,10 @@ for single-version development.
    systemctl daemon-reload. The legacy process is still serving rooms.
    Run /opt/usrelay/relay-rollout bootstrap. Exit 75 means defer and retry.
    If a cold start fails, restore the previous drop-in, reload systemd and
-   recover the prior service. Never force a restart with rooms open.
+   recover the prior service. Never force a restart with companions connected.
+   Bootstrap checks the legacy live player lists twice, three seconds apart.
+   Legacy cannot report disconnected phones in their reconnect window.
+   A host without companions may reconnect with a new room code.
 
 ## Update or roll back
 
@@ -31,7 +34,7 @@ previous version active. Sessions stick to their original handlers until
 room removal, including the host reconnect window. The listener shares the
 join rate limiter and checks display code uniqueness across versions.
 
-The health endpoint reports the active revision, total room count and number
+The health endpoint reports the active revision, total and occupied room counts and number
 of draining versions. Keep old directories until the listener recycles.
 New page loads get current assets, so preserve wire compatibility with draining
 rooms. Existing browser tabs are not asked to reload. New and old versions
@@ -40,6 +43,7 @@ process crash, machine restart or incompatible protocol changes.
 
 Changes to the listener itself require an idle recycle. Install the tested
 listener and run /opt/usrelay/relay-rollout recycle. It refuses to proceed if
-health is unavailable or any version has rooms. The process checks again
+health is unavailable or any version has companions connected or awaiting
+reconnection. Host-only rooms are ignored for recycling. The process checks again
 before exiting. Systemd starts it with the current release. This also frees
 the ES module cache. Do not send signals directly or use systemctl restart.

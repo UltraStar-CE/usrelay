@@ -13,7 +13,17 @@ export function createPool() {
     byCode(code) { return [...live].find(g => g.roomsByCode.has(code)); },
     byId(id) { return [...live].find(g => g.roomsById.has(id)); },
     count() { return [...live].reduce((n,g) => n + g.roomsById.size, 0); },
-    status() { return {release:current.release, draining:live.size - 1}; },
+    occupied() {
+      let count = 0;
+      for (const generation of live) {
+        for (const room of generation.roomsById.values()) {
+          // Disconnected companions retain their seat during the resume window.
+          if (room.players.size) count++;
+        }
+      }
+      return count;
+    },
+    status() { return {release:current.release, draining:live.size - 1, occupiedRooms:pool.occupied()}; },
     owner(kind, message) {
       if (kind === 'host' && message.type === 'host.hello' && message.roomId) {
         const owner = pool.byId(message.roomId);
@@ -68,7 +78,7 @@ export async function serve(root) {
   // An idle recycle clears the Node module cache when upgrading this listener.
   // Check and exit in the same event-loop turn, so no room can slip in.
   process.on('SIGUSR2', () => {
-    if (pool.count() === 0) process.exit(0);
+    if (pool.occupied() === 0) process.exit(0);
     else console.warn('Skipped restart: live or reconnecting rooms');
   });
   server.listen(Number(process.env.USDX_PORT || 8080), process.env.USDX_BIND || '127.0.0.1',
