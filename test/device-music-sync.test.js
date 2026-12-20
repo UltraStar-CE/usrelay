@@ -114,6 +114,20 @@ test('reconciliation cannot replay a cached start after a seek', () => {
   assert.deepEqual(h.seeks, [40]);
 });
 
+test('replaying the cached seek does not restart the decoder', () => {
+  const h = harness();
+  h.target(10);
+  const seek = { type: 'song.position', reason: 'seek', songSeq: 1, hostStateUs: 11000000, mediaStartUs: 40000000 };
+  h.context.receivePosition(seek);
+  for (let i = 0; i < 5; i++) {
+    h.tick(150);
+    h.context.receivePosition(seek);
+  }
+  assert.deepEqual(h.seeks, [40]);
+  h.context.receivePosition({ ...seek, mediaStartUs: 20000000 });
+  assert.deepEqual(h.seeks, [40, 20.75]);
+});
+
 test('an explicit second seek can follow immediately, even across a pause', () => {
   const h = harness();
   h.target(10);

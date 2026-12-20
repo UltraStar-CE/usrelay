@@ -5972,8 +5972,14 @@ async function handleMessage(message) {
 
   if (message.type === 'song.position') {
     if (message.songSeq && state.songSeq && Number(message.songSeq) !== state.songSeq) return;
-    if (state.deviceMusicClock?.songSeq === state.songSeq &&
-        Number(message.hostStateUs) < state.deviceMusicClock.hostUs) return;
+    const previous = state.deviceMusicClock;
+    if (previous && previous.songSeq === state.songSeq) {
+      // A state request can replay the last seek. A different target in the
+      // same host tick is still a new seek.
+      const hostUs = Number(message.hostStateUs);
+      if (hostUs < previous.hostUs ||
+          (hostUs === previous.hostUs && Number(message.mediaStartUs) === previous.mediaUs)) return;
+    }
     // A real user seek can happen inside the decoder recovery cooldown.
     if (message.reason === 'seek' && state.deviceMusicAudio) state.deviceMusicInitialSeekPending = true;
     updateSongClockFromMessage(message, 'song.position');
