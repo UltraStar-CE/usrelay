@@ -74,9 +74,11 @@
             <button type="button" id="radioPause">Pause</button>
             <button type="button" id="radioNext">Next</button>
             <button type="button" id="radioFullscreen">Fullscreen</button>
-            <button type="button" id="radioWake">Keep awake on/off</button>
+            <button type="button" id="radioWake">Keep screen awake</button>
           </div>
-          <label class="check-row"><input id="radioShowScores" type="checkbox">Show native scores</label>
+          <p id="radioPlayback" role="status"></p>
+          <details><summary>Playback details</summary><p id="radioTiming"></p></details>
+          <label class="check-row"><input id="radioShowScores" type="checkbox">Show player scores from the game</label>
           <p id="radioStatus" role="status">The native game supplies playback, lyrics and scores. This view never captures a microphone.</p>
         </section>
         <section id="partyFormationSignup" class="panel" aria-labelledby="partySignupTitle" hidden>
