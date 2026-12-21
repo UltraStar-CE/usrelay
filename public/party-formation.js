@@ -201,6 +201,34 @@ export function createPartyFormation({panel, identity, send, canUseMic}) {
 
   const openSettings = new Set();
 
+  function effectControls(field, coverage, enabled, change) {
+    const doc = panel.ownerDocument;
+    const pair = doc.createElement('fieldset');
+    pair.className = 'formation-effect';
+    const title = doc.createElement('legend');
+    title.textContent = field.label.replace(/\s*\(%\)$/, '');
+    pair.append(title);
+    for (const option of [field, coverage]) {
+      const label = doc.createElement('label');
+      const name = doc.createElement('span');
+      name.textContent = option === field ? 'Chance per song' : 'Share of lines';
+      const select = doc.createElement('select');
+      for (const choice of option.values) {
+        const item = doc.createElement('option');
+        item.value = choice.value;
+        item.textContent = choice.value < 0 ? choice.label :
+          choice.value === 0 && option === field ? 'Off' : choice.value + '%';
+        select.append(item);
+      }
+      select.value = view.roundDefaults[option.key];
+      select.disabled = !enabled || (option === coverage && view.roundDefaults[field.key] <= 0);
+      select.addEventListener('change', () => change(option.key, Number(select.value)));
+      label.append(name, select);
+      pair.append(label);
+    }
+    return pair;
+  }
+
   function paintRoundSettings(enabled) {
     const defaults = view.roundDefaults;
     const groups = new Map([
@@ -214,7 +242,19 @@ export function createPartyFormation({panel, identity, send, canUseMic}) {
       if (key === 'speed_highscores') return defaults.speed_changes !== 0;
       return true;
     });
-    for (const field of active) groups.get(roundSettingGroup(field)).push(field);
+    const pairs = new Map();
+    for (const field of active) {
+      if (!songEffects.has(field.key)) continue;
+      const coverage = active.find(other => other.key === field.key + '_coverage');
+      if (coverage) pairs.set(field, coverage);
+    }
+    const paired = new Set(pairs.values());
+    for (const field of active)
+      if (!paired.has(field)) groups.get(roundSettingGroup(field)).push(field);
+    const editable = enabled && view.hostPlayerId === identity().playerId;
+    const change = (key, value) => {
+      if (editable && value !== defaults[key]) action('option', {key, value});
+    };
 
     const sections = [];
     for (const [title, options] of groups) {
@@ -234,11 +274,10 @@ export function createPartyFormation({panel, identity, send, canUseMic}) {
       const grid = panel.ownerDocument.createElement('div');
       grid.className = 'formation-option-grid';
       for (const field of options) {
-        const update = value => {
-          if (value !== defaults[field.key]) action('option', {key:field.key, value});
-        };
-        grid.append(roundSettingControl(panel.ownerDocument, field, defaults[field.key],
-          enabled && view.hostPlayerId === identity().playerId, update));
+        grid.append(pairs.has(field)
+          ? effectControls(field, pairs.get(field), editable, change)
+          : roundSettingControl(panel.ownerDocument, field, defaults[field.key], editable,
+              value => change(field.key, value)));
       }
       section.append(heading, grid);
       sections.push(section);

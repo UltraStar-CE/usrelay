@@ -13,7 +13,7 @@ const sameName = (left, right) => left.toLocaleLowerCase('en') === right.toLocal
 
 function roundSchema(schema) {
   if (!schema || typeof schema.label !== 'string' || !Array.isArray(schema.options) ||
-      schema.options.length === 0 || schema.options.length > 32) return null;
+      schema.options.length === 0 || schema.options.length > 48) return null;
   const options = new Map();
   const paired = new Set();
   for (const option of schema.options) {

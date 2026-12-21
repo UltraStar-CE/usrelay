@@ -78,3 +78,11 @@ test('between-round roster edits can update the session reaction setting without
   assert.deepEqual(act('option',{key:'audience_reactions',value:1}),{});
   assert.deepEqual(act('ready').draft.roundDefaults,{audience_reactions:1});
 });
+
+test('expanded effect schema fits the bounded formation settings list', () => {
+  const options = Array.from({length:37}, (_, i) =>
+    ({key:'rule_' + i,label:'Rule',default:0,values:[0,1].map(choice)}));
+  assert.ok(open({label:'Settings', options}));
+  assert.equal(open({label:'Settings', options:options.concat(options.slice(0,12).map(
+    field => ({...field,key:'extra_' + field.key})))}),null);
+});
