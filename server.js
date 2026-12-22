@@ -1,4 +1,5 @@
 import {relayCommands, companionContract} from './companion-contract.mjs';
+import {MediaBudget} from './media-budget.mjs';
 import {PartyAudience, hasReactionControls} from './party-audience.mjs';
 import {PartyQuiz} from './party-quiz.mjs';
 import {PartyFormation, maxPartyParticipants} from './party-formation.mjs';
@@ -39,6 +40,7 @@ const roomsByCode = new Map();
 let joinAttempts = new Map();
 let generations;
 const previewRequests = new Map();
+let mediaBudget = new MediaBudget();
 const pitchRelayStats = new Map();
 const clientLogs = [];
 
@@ -431,9 +433,16 @@ function publicRoom(room) {
   };
 }
 
+function updateMediaAccess(room) {
+  if (room.capabilities.includes('peerMediaV1')) {
+    room.host?.sendJson({type:'media.sealed', protocol:protocolVersion, sealed:Boolean(room.quiz?.sealed)});
+  }
+}
+
 function publicP2pConfig(room) {
   return {
     enabled: Boolean(room?.capabilities?.includes('p2pDataChannel')),
+    peerMediaV1: Boolean(room?.capabilities?.includes('peerMediaV1')),
     iceServers
   };
 }
@@ -551,6 +560,7 @@ function createRoom(hostConn, hello, webApp, companionViews) {
     expiresAt: room.expiresAt,
     p2p: publicP2pConfig(room)
   });
+  updateMediaAccess(room);
   log('room.created', { roomId, displayCode, maxPlayers: room.maxPlayers, webApp: room.webApp || 'default' });
   return room;
 }
@@ -760,6 +770,7 @@ function resumeRoom(hostConn, hello, webApp, companionViews) {
     expiresAt: room.expiresAt,
     p2p: publicP2pConfig(room)
   });
+  updateMediaAccess(room);
   refreshControllerPlayerId(room);
   for (const player of room.players.values()) {
     hostConn.sendJson(playerAssignedMessage(room, player, { type: 'player.joined', resumed: true }));
@@ -767,7 +778,7 @@ function resumeRoom(hostConn, hello, webApp, companionViews) {
   sendRemotePlayersSnapshotToHost(room);
   // An assignment event stops phone capture. The game snapshot only updates its displayed slot.
   for (const player of releasedPlayers) player.conn?.sendJson(playerAssignedMessage(room, player));
-  broadcastPlayers(room, {type:'host.resumed',protocol:protocolVersion,
+  broadcastPlayers(room, {type:'host.resumed',protocol:protocolVersion,p2p:publicP2pConfig(room),
     roomId:room.roomId,displayCode:room.displayCode,managedCompanionRolesV1:managedCompanionRoles(room),
     maxPhoneMicSlots:slotLimit});
   if (room.formation) broadcastFormation(room);
@@ -1449,7 +1460,11 @@ function endPreviewRequest(requestId, status = 504, message = 'preview unavailab
   const request = previewRequests.get(requestId);
   if (!request) return;
   previewRequests.delete(requestId);
+  request.budget?.active.delete(request);
   if (request.timer) clearTimeout(request.timer);
+  if (status === 504 && request.host && request.host === request.room.host)
+    request.host.sendJson({type:'song.preview.cancel',protocol:protocolVersion,requestId});
+  if (request.started && status !== 200) return request.res.destroy();
   if (!request.started) {
     request.res.writeHead(status, {
       'content-type': 'text/plain; charset=utf-8',
@@ -1463,8 +1478,9 @@ function cancelPreviewRequest(requestId, reason = 'cancelled') {
   const request = previewRequests.get(requestId);
   if (!request) return;
   previewRequests.delete(requestId);
+  request.budget?.active.delete(request);
   if (request.timer) clearTimeout(request.timer);
-  const skipHostCancel = reason === 'client_closed' && request.purpose === 'song-cover';
+  const skipHostCancel = request.hostEnded || request.host !== request.room.host;
   if (!skipHostCancel) {
     request.room.host?.sendJson({
       type: 'song.preview.cancel',
@@ -1472,7 +1488,10 @@ function cancelPreviewRequest(requestId, reason = 'cancelled') {
       requestId
     });
   }
-  if (!request.res.destroyed) request.res.end();
+  if (!request.res.destroyed) {
+    if (request.started) request.res.destroy();
+    else request.res.writeHead(503, {'cache-control':'no-store','retry-after':'1'}).end();
+  }
   log('preview.cancelled', { roomId: request.room.roomId, requestId, reason, purpose: request.purpose || '', hostCancel: !skipHostCancel });
 }
 
@@ -1481,8 +1500,12 @@ function flushPreviewQueue(requestId, request) {
   request.blocked = false;
   while (request.queue.length > 0) {
     // write(false) has accepted the current chunk. Pause before the next one.
-    const chunk = request.queue.shift();
+    const chunk = request.queue[0];
+    if (request.budget && !request.creditEnabled &&
+        !request.budget.charge(request, 4 * Math.ceil(chunk.length / 3))) break;
+    request.queue.shift();
     request.queuedBytes -= chunk.length;
+    if (request.budget) request.budget.outBytes += chunk.length;
     request.blocked = !request.res.write(chunk);
     if (request.blocked) break;
   }
@@ -1491,11 +1514,12 @@ function flushPreviewQueue(requestId, request) {
 
 function writePreviewChunk(requestId, request, chunk) {
   if (!request || request.res.destroyed || request.hostEnded) return;
-  if (!request.blocked) {
+  if (!request.blocked && (request.creditEnabled || !request.budget)) {
+    if (request.budget) request.budget.outBytes += chunk.length;
     request.blocked = !request.res.write(chunk);
     return;
   }
-  request.queue.push(chunk);
+  for (let i = 0; i < chunk.length; i += 32768) request.queue.push(chunk.subarray(i, i + 32768));
   request.queuedBytes += chunk.length;
 
   if (request.queuedBytes > 2 * 1024 * 1024) {
@@ -1508,16 +1532,21 @@ function handlePreviewHostMessage(room, msg) {
   const request = previewRequests.get(requestId);
   if (!request || request.room !== room) return true;
 
+  if (request.hostEnded) return true;
+  if (request.timer && request.started) request.timer.refresh();
   if (msg.type === 'song.preview.error') {
     endPreviewRequest(requestId, 404, msg.reason || 'preview unavailable');
     return true;
   }
 
   if (msg.type === 'song.preview.meta') {
+    if (request.started) return true;
     request.started = true;
-    if (request.timer) {
-      clearTimeout(request.timer);
-      request.timer = null;
+    request.timer?.refresh();
+    request.remaining = Number(msg.contentLength);
+    if (request.creditEnabled && (!Number.isSafeInteger(request.remaining) || request.remaining < 0)) {
+      cancelPreviewRequest(requestId, 'invalid_length');
+      return true;
     }
     const headers = {
       'content-type': msg.contentType || 'audio/mpeg',
@@ -1538,10 +1567,7 @@ function handlePreviewHostMessage(room, msg) {
   if (msg.type === 'song.preview.chunk') {
     if (!request.started) {
       request.started = true;
-      if (request.timer) {
-        clearTimeout(request.timer);
-        request.timer = null;
-      }
+      request.timer?.refresh();
       request.res.writeHead(200, {
         'content-type': 'audio/mpeg',
         'cache-control': 'no-store',
@@ -1549,12 +1575,22 @@ function handlePreviewHostMessage(room, msg) {
       });
     }
     if (typeof msg.data === 'string' && msg.data) {
+      const bytes = Buffer.byteLength(msg.data, 'base64');
+      if (request.budget && (!bytes || bytes > 128 * 1024 ||
+          !request.budget.receive(request, msg.data.length, bytes))) {
+        cancelPreviewRequest(requestId, 'invalid_media_chunk');
+        return true;
+      }
       writePreviewChunk(requestId, request, Buffer.from(msg.data, 'base64'));
     }
     return true;
   }
 
   if (msg.type === 'song.preview.end') {
+    if (request.creditEnabled && request.remaining !== 0) {
+      cancelPreviewRequest(requestId, 'incomplete_media');
+      return true;
+    }
     request.hostEnded = true;
     if (!request.queue.length) endPreviewRequest(requestId, 200, '');
     return true;
@@ -1642,6 +1678,7 @@ function handleHostMessage(conn, msg) {
         conn.sendJson({type:'party.quiz.ack',protocol:protocolVersion,quizId:msg.quizId,phase:msg.phase,accepted});
     };
     if (!accepted) { ack(); return; }
+    updateMediaAccess(room);
     if (room.quiz.sealed) {
       closeAudience(room,true);
       closeFormationSignup(room,'signup_closed');
@@ -2577,7 +2614,9 @@ async function handleClientMessage(conn, msg) {
   }
 
   if (['p2p.offer', 'p2p.ice', 'p2p.close', 'p2p.state'].includes(msg.type)) {
-    if (player.companionView === 'full') forwardP2pFromClient(room, player, msg);
+    const media = msg.purpose === 'media';
+    if (media ? room.capabilities.includes('peerMediaV1') && !room.quiz?.sealed
+              : player.companionView === 'full') forwardP2pFromClient(room, player, msg);
     return;
   }
 
@@ -3243,6 +3282,8 @@ class WebSocketConnection {
       if (room.host === this) {
         room.hostedParty?.suspend();
         interruptQuiz(room);
+        for (const [id, r] of previewRequests)
+          if (r.host === this) cancelPreviewRequest(id, 'host_disconnected');
         room.host = null;
         room.partySeats = null;
         room.partySeatClaims.clear();
@@ -3419,6 +3460,13 @@ const server = http.createServer((req, res) => {
     return;
   }
 
+  if (url.pathname === '/debug/media') {
+    // Loopback can be the public reverse proxy. Require explicit credentials.
+    if (!debugToken || req.headers.authorization !== 'Bearer ' + debugToken)
+      return res.writeHead(403).end();
+    return sendJson(res, 200, mediaBudget.stats());
+  }
+
   if (url.pathname === '/debug' && canReadDebug(req, url)) {
     sendDebugPage(res);
     return;
@@ -3475,24 +3523,35 @@ const server = http.createServer((req, res) => {
       return;
     }
     const requestId = randomId('preview');
-    const timer = setTimeout(() => endPreviewRequest(requestId), previewTimeoutMs);
-    previewRequests.set(requestId, {
+    const creditEnabled = room.capabilities.includes('mediaCreditV1');
+    const host = room.host;
+    const request = {
+      host, budget: mediaBudget, creditEnabled, outstanding: 0,
+      grant(bytes) {
+        if (room.host !== host) return cancelPreviewRequest(requestId, 'host_changed');
+        host.sendJson({type:'song.preview.credit', protocol:protocolVersion, requestId, bytes});
+      },
+      flush() { flushPreviewQueue(requestId, request); },
       room,
       purpose,
       res,
-      timer,
       started: false,
       queue: [],
       queuedBytes: 0,
       blocked: false,
       hostEnded: false
-    });
+    };
+    if (!mediaBudget.admit(request))
+      return res.writeHead(503, {'retry-after':'1','cache-control':'no-store'}).end();
+    request.timer = setTimeout(() => endPreviewRequest(requestId), previewTimeoutMs);
+    previewRequests.set(requestId, request);
     res.on('drain', () => flushPreviewQueue(requestId, previewRequests.get(requestId)));
     res.on('close', () => {
       if (previewRequests.has(requestId)) cancelPreviewRequest(requestId, 'client_closed');
     });
     room.host.sendJson({
       type: 'song.preview.request',
+      ...(creditEnabled ? {creditEnabled} : {}),
       protocol: protocolVersion,
       requestId,
       songId: Number.isFinite(songId) && songId >= 0 ? songId : null,
@@ -3689,7 +3748,11 @@ export const generation = {
   disconnect: WebSocketConnection.prototype.disconnect,
   start(pool) {
     generations = pool;
-    if (pool) joinAttempts = pool.joinAttempts;
+    if (pool) {
+      joinAttempts = pool.joinAttempts;
+      mediaBudget = pool.mediaBudget ??= mediaBudget;
+    }
+    mediaBudget.timer ??= setInterval(() => mediaBudget.tick(), 10).unref();
     timer ??= setInterval(maintainRooms, 1000).unref();
   },
   stop() { clearInterval(timer); timer = null; }

@@ -112,6 +112,14 @@ media in a service worker. Stopping/aborting a song stops device playback and
 invalidates pending recovery seeks. Position/lyrics/results come from the game,
 not from an estimated duration countdown.
 
+Hosts advertising `mediaCreditV1` honor `creditEnabled: true` in
+`song.preview.request`. The host sends metadata immediately, then waits for
+`song.preview.credit` with the same `requestId` and a positive `bytes` count
+before sending payload. Credit counts raw bytes, with a maximum outstanding
+window of 262144. Grant at least 32768 or the remaining file length, whichever
+is smaller, to allow a chunk. Cancel and end messages need no credit.
+Omitting `creditEnabled` keeps the original unpaced behavior.
+
 Native PCM is fixed 48 kHz. Browser capture is resampled before transport.
 Only receiver-confirmed recent direct delivery stops duplicate server copies;
 sequence numbers suppress duplicates and loss resumes fallback. Neither an
@@ -308,3 +316,16 @@ For this mode, the phone supplies `songSeq` and `audioSource` to
 them in `song.preview.request` only for the current performance and source.
 The game resolves the file locally. Older games and song selection previews
 continue to use the catalog source without these extra fields.
+
+## Direct library and media transfers
+
+A game advertising `peerMediaV1` accepts an ordered WebRTC data channel
+named `usce-media-v1`. The relay binds `p2p.*` signalling with
+`purpose: "media"` to the joined player and attempt. The host starts sealed
+and waits for the relay's `media.sealed` state. Sealing a quiz tears down
+direct access. Reconnecting clients negotiate again.
+
+Use credited `song.preview.*` messages for `song-list` (one JSON query page),
+`song-cover`, `song-preview` and `game-audio`. The game resolves song IDs
+locally. The browser retries a failed list query through the normal API and
+resumes partial audio through HTTP only when the range matches the missing bytes.

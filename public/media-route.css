@@ -1,0 +1,11 @@
+#mediaRoute:not([hidden]) {
+  display:block;
+  width:fit-content;
+  margin:4px 8px 4px auto;
+  padding:2px 8px;
+  border-radius:1em;
+  font:600 12px/1.5 system-ui,sans-serif;
+  background:#422f08;
+  color:#fcd34d;
+}
+#mediaRoute[data-route="Direct"] { background:#12382c; color:#a7f3d0; }
