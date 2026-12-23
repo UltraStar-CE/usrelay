@@ -7,7 +7,7 @@ function fixture(){
  const state={roomId:'room',displayCode:'CODE',playerId:'original',playerToken:'secret',name:'Singer',slot:2,audioInput:{synthetic:true}};
  let now=100,id=0;const timers=new Map(),joined=[],closed=[];
  state.ws={close:()=>closed.push('socket')};
- const context=vm.createContext({state,performance:{now:()=>now},window:{setTimeout:(fn,delay)=>{timers.set(++id,{fn,delay});return id;},clearTimeout:id=>timers.delete(id)},
+ const context=vm.createContext({state,peerMedia:{close(){},join(){}},performance:{now:()=>now},window:{setTimeout:(fn,delay)=>{timers.set(++id,{fn,delay});return id;},clearTimeout:id=>timers.delete(id)},
   waitForGameReconnect:()=>{state.hostRecovering=true;},renderHostRecoveryNotice:()=>{},stopClientHeartbeat:()=>{},
   leaveClosedRoom:reason=>closed.push(reason),connectAndJoin:(...args)=>joined.push(args)});
  const start=app.indexOf('function cancelRelayRecovery(');vm.runInContext(app.slice(start,app.indexOf('function waitForGameReconnect(',start)),context);

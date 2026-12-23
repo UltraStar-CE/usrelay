@@ -98,6 +98,21 @@ phone displays **Direct** or **Via server**. TURN counts as a server route.
 Configure ICE with `USDX_ICE_SERVERS` on the relay and `USCE_RAW_AUDIO_ICE` on
 the game when the deployment needs custom STUN or TURN servers.
 
+### Monitoring fallback traffic
+
+Set `USDX_DEBUG_TOKEN` and send `Authorization: Bearer <token>` to
+`GET /debug/media` over HTTPS. This endpoint requires the token even over
+loopback. It returns active transfers, rejected requests, cumulative byte
+counts and approximately five-second rates for base64 media input and HTTP
+media output. These counters exclude PCM, controls, WebRTC and protocol overhead.
+
+Fallback media has a 48 Mbit/s budget across the relay process and 12 Mbit/s
+per room, measured against base64 size. Within those limits previews use at
+most 12/4 Mbit/s and artwork 4/1 Mbit/s (global/room), with short bursts.
+Two of four relay transfer slots per room are reserved for game music.
+Older hosts without flow control can only be paced on HTTP output. Their
+transfers are cancelled if pending output exceeds 2 MiB per stream.
+
 ## Development
 
 ```sh
@@ -115,3 +130,15 @@ transports are tracked in [#13](https://github.com/UltraStar-CE/usrelay/issues/1
 Automated tests exercise the protocol and browser lifecycle with simulated
 clients. See [#16](https://github.com/UltraStar-CE/usrelay/issues/16) for
 remaining device and deployment checks.
+
+## Connection indicator
+
+Full, Catalog and Radio try a direct connection to the game for song lists,
+covers, previews and music. The Media badge indicates the media route.
+Microphone audio has its own connection. Room membership, playback commands
+and signalling still use the server.
+
+Direct media needs a compatible game and native library, WebRTC and an active
+updated service worker over HTTPS or localhost. An older worker can stay
+active until all tabs for the site close. The app leaves running games alone.
+If the direct path fails, media falls back to the relay.

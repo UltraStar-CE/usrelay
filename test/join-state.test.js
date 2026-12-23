@@ -6,7 +6,7 @@ const app=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
 test('joining or resuming consumes the current game snapshot before rendering',async()=>{
   const received=[], redirected=[], sent=[];const state={p2p:{},roomId:'old-room',songSelect:{libraryHash:'old',library:[{songId:1,title:'Previous game'}]},party:{likedSongIdsByPlayer:{phone:[1]}},localLikedSongIds:new Set([1])};
   const noop=()=>{};
-  const context=vm.createContext({state,radioView:false,nameInput:{value:'Singer'},
+  const context=vm.createContext({state,peerMedia:{close(){},join(){}},radioView:false,nameInput:{value:'Singer'},
     handleMessage:async message=>{received.push(message);state.gameState=message.state;},
     cancelRelayRecovery:noop,renderHostRecoveryNotice:noop,requestSongState:noop,
     applyOwnProfileFromMessage:noop,rememberLastMicSlot:noop,setRoomScreenVisible:noop,renderCompanionViews:noop,

@@ -1,3 +1,4 @@
+import {createPeerMedia} from './peer-media.js';
 import {createSavedSingers} from './saved-singers.js';
 import {createMicGestures} from './mic-gestures.js';
 import {createSongWishes} from './song-wishes.js';
@@ -268,6 +269,7 @@ const state = {
 };
 
 const $ = (id) => document.getElementById(id);
+const peerMedia = createPeerMedia(sendRelay, $('mediaRoute'));
 const songSearchCache = new WeakMap();
 const songIdMapCache = new WeakMap();
 let songLibraryMemoryCache = null;
@@ -1457,6 +1459,7 @@ function reconnectRelay() {
   stopClientHeartbeat();
   window.clearTimeout(state.relayJoinTimer);
   const old = state.ws;
+  peerMedia.close();
   state.ws = null;
   old?.close();
   const delay = Math.min(4000, 300 * 2 ** Math.min(4, state.relayRecoveryAttempts || 0));
@@ -1520,6 +1523,7 @@ function leaveClosedRoom(reason = 'Room closed') {
   void stopMic();
   closeP2p(false);
   const ws = state.ws;
+  peerMedia.close();
   state.ws = null;
   if (ws && ws.readyState !== WebSocket.CLOSED && ws.readyState !== WebSocket.CLOSING) {
     ws.close();
@@ -1572,6 +1576,7 @@ function showJoinScreenForRoomChange() {
   closeP2p(true);
   if (state.ws) {
     state.ws.close();
+    peerMedia.close();
     state.ws = null;
   }
   stopClientHeartbeat();
@@ -1689,12 +1694,12 @@ function renderConnectionState() {
     clock:{...state.clock,mappingUncertaintyMs:state.audioContext?128000/state.audioContext.sampleRate:1}});
   renderAudioTiming();
   const direct = state.rawPcmV1 ? nativeAudioActive() && state.pcmSender &&
-    !state.pcmSender.usingServer() : state.p2p.connected;
+    state.pcmSender.confirmed() && !state.pcmSender.usingServer() : state.p2p.connected;
   const warning = $('routeWarning');
   if (warning) {
     warning.hidden = state.hostRecovering || !state.roomId || !state.audioInput || (!state.audioInput.synthetic && state.audioContext?.state !== 'running') || Number(state.slot) <= 0 || !state.ws || state.ws.readyState !== WebSocket.OPEN;
     warning.querySelector('svg').style.display = direct ? 'none' : '';
-    warning.lastChild.textContent = direct ? ' Direct' : ' Server';
+    warning.lastChild.textContent = direct ? ' Direct' : ' Relay';
     warning.style.background = direct ? '#12382c' : '#422f08';
     warning.style.color = direct ? '#a7f3d0' : '#fcd34d';
     warning.title = direct ? 'Direct microphone audio confirmed by the game.' :
@@ -3359,7 +3364,7 @@ async function requestSongState(options = {}) {
   return ok;
 }
 
-const apiRequests = createApiRequests({send, nextId: () => state.commandId++});
+const apiRequests = peerMedia.withCatalog(createApiRequests({send, nextId: () => state.commandId++}));
 async function requestNativeSongs() {
   if (state.hostRecovering || state.partyQuiz?.sealed) return false;
   if (state.songCatalogInFlight) return false;
@@ -5830,6 +5835,8 @@ state.partyFormation = createPartyFormation({panel:document.getElementById('part
   identity:()=>state, send:sendRelay, canUseMic:!radioView});
 
 async function handleMessage(message) {
+  if (message.purpose === 'media' && String(message.type).startsWith('p2p.'))
+    return peerMedia.receive(message);
   if (state.partyAudience?.handle(message)) return;
   if (state.partyQuiz?.handle(message)) return;
   if (state.partyFormation?.handle(message)) return;
@@ -5915,6 +5922,7 @@ async function handleMessage(message) {
       await handleMessage({...message.gameState, type: 'game.state'});
     }
     applyOwnProfileFromMessage(message);
+    peerMedia.join(message);
     state.p2p.enabled = Boolean(message.p2p?.enabled);
     state.p2p.iceServers = Array.isArray(message.p2p?.iceServers) ? message.p2p.iceServers : [];
     rememberLastMicSlot(state.slot);
@@ -5940,6 +5948,7 @@ async function handleMessage(message) {
   }
 
   if (message.type === 'host.disconnected') {
+    peerMedia.close();
     state.partySeats?.reset();
     waitForGameReconnect();
     return;
@@ -5949,6 +5958,7 @@ async function handleMessage(message) {
     if (message.roomId === state.roomId) {
       state.managedCompanionRoles = message.managedCompanionRolesV1 === true;
       state.maxPhoneMicSlots = message.maxPhoneMicSlots === 24 ? 24 : 12;
+      peerMedia.join(message);
       resumeAfterGameReconnect();
       renderCompanionNavigation();
     }
@@ -6558,6 +6568,7 @@ function connectAndJoin(displayCode, name, resume = null, useDefaultView = false
       return;
     }
     closeP2p(false);
+    peerMedia.close();
     state.ws = null;
     stopClientHeartbeat();
     renderConnectionState();

@@ -890,3 +890,71 @@ test('local HTTP playback preserves a ranged response across multiple WebSocket 
     assert.equal(result.status,206);
     assert.ok(Buffer.from(await result.arrayBuffer()).equals(data));
   });
+
+test('paced legacy covers keep their timeout alive after the host finishes',
+  {timeout:15000}, async t => {
+    const {createRoom,port} = await startRelay(t);
+    const {host,room} = await createRoom({});
+    const data = Buffer.alloc(512 * 1024, 42);
+    const pending = fetch('http://127.0.0.1:' + port +
+      '/api/song-cover?roomId=' + room.roomId + '&songId=12&timeoutMs=3000');
+    const {requestId} = await host.read('song.preview.request');
+    host.send({type:'song.preview.meta',requestId,contentLength:data.length,contentType:'image/png'});
+    for (let i=0; i<data.length; i+=16384)
+      host.send({type:'song.preview.chunk',requestId,data:data.subarray(i,i+16384).toString('base64')});
+    host.send({type:'song.preview.end',requestId});
+    assert.ok(Buffer.from(await (await pending).arrayBuffer()).equals(data));
+  });
+
+test('fallback media requests are paced, reserve playback slots and report private aggregate stats',
+  {timeout:10000}, async t => {
+    const {createRoom,port} = await startRelay(t, {USDX_DEBUG_TOKEN:'fixture'});
+    const {host,room} = await createRoom({capabilities:['mediaCreditV1']});
+    const base = 'http://127.0.0.1:' + port;
+    const fetchSong = id => fetch(base + '/api/song-cover?roomId=' + room.roomId + '&songId=' + id);
+    const first = fetchSong(1);
+    const second = fetchSong(2);
+    const {requestId,creditEnabled} = await host.read('song.preview.request', m=>m.songId===1);
+    assert.ok(creditEnabled);
+    const other = await host.read('song.preview.request', m=>m.songId===2);
+    assert.equal((await fetchSong(3)).status,503);
+    host.send({type:'song.preview.error',requestId:other.requestId});
+    assert.equal((await second).status,404);
+    host.send({type:'song.preview.meta',requestId,contentLength:3,contentType:'image/png'});
+    const credit = await host.read('song.preview.credit', m=>m.requestId===requestId);
+    assert.equal(credit.bytes,3);
+    host.send({type:'song.preview.chunk',requestId,data:'YWJj'});
+    host.send({type:'song.preview.end',requestId});
+    assert.equal(await (await first).text(),'abc');
+    assert.equal((await fetch(base+'/debug/media')).status,403);
+    const stats = await (await fetch(base+'/debug/media',{headers:{authorization:'Bearer fixture'}})).json();
+    assert.equal(stats.active,0);
+    assert.equal(stats.rejected,1);
+    assert.equal(stats.httpMediaBytes,3);
+    assert.equal(stats.hostBase64Bytes,4);
+    assert.ok(!JSON.stringify(stats).includes(room.roomId));
+  });
+
+test('all views may negotiate media bound to their own identity, with quiz gating', {timeout:10000}, async t => {
+  const {createRoom,phone} = await startRelay(t);
+  const {host,room} = await createRoom({capabilities:['peerMediaV1']});
+  assert.equal((await host.read('media.sealed')).sealed,false);
+  for (const view of ['full','catalog','radio']) {
+    const {client,identity} = await phone(room,view,0,view);
+    assert.ok(identity.p2p.peerMediaV1);
+    client.send({type:'p2p.offer',purpose:'media',attempt:1,playerId:'wrong',description:{sdp:view}});
+    const offer = await host.read('p2p.offer',m=>m.description.sdp===view);
+    assert.equal(offer.playerId,identity.playerId);
+    host.send({type:'p2p.answer',purpose:'media',attempt:1,playerId:offer.playerId});
+    assert.equal((await client.read('p2p.answer')).purpose,'media');
+  }
+  const {client,identity} = await phone(room,'player');
+  host.send({type:'party.quiz.state',quizId:'quiz-media',phase:'open',fields:['title'],
+    eligiblePlayerIds:[identity.playerId],remainingMs:60000});
+  await host.read('media.sealed',m=>m.sealed);
+  await client.read('party.quiz.state');
+  client.send({type:'p2p.offer',purpose:'media',attempt:2});
+  client.send({type:'p2p.offer',attempt:3});
+  await host.read('p2p.offer',m=>m.attempt===3);
+  assert.ok(!host.messages.some(m=>m.type==='p2p.offer' && m.attempt===2));
+});

@@ -8,7 +8,7 @@ function fixture(){
  const state={roomId:'room',playerId:'phone',playerToken:'secret',slot:2,maxPhoneMicSlots:12,rawPcmV1:true,audioInput:input,
   ws:{readyState:1,close:()=>calls.push('close-socket')},pendingCommands:new Map(),clientHeartbeatTimer:99};
  const noop=()=>{};
- const context=vm.createContext({state,$:()=>notice,WebSocket:{OPEN:1,CLOSED:3,CLOSING:2},
+ const context=vm.createContext({state,peerMedia:{close(){},join(){}},$:()=>notice,WebSocket:{OPEN:1,CLOSED:3,CLOSING:2},
   digitalCalibration:{cancel:()=>calls.push('cancel-calibration')},closeP2p:()=>calls.push('close-p2p'),
   apiRequests:{disconnect:()=>calls.push('cancel-requests')},stopDeviceMusic:()=>calls.push('stop-playback'),
   resetClockSync:noop,resetSongMediaClock:noop,clearPitchQueue:noop,updateGameStateView:noop,renderSongSelectState:noop,
@@ -62,7 +62,7 @@ test('game delivery is paused during host recovery but private phone heartbeats 
 });
 test('obsolete socket close/message callbacks cannot cancel a replacement connection',()=>{
  const sockets=[],calls=[];class Socket{static OPEN=1;static CLOSED=3;static CLOSING=2;constructor(){this.handlers={};sockets.push(this);}addEventListener(name,fn){this.handlers[name]=fn;}close(){}}
- const noop=()=>{};const state={};const context=vm.createContext({state,WebSocket:Socket,joinError:{},connectionState:{},
+ const noop=()=>{};const state={};const context=vm.createContext({state,peerMedia:{close(){},join(){}},WebSocket:Socket,joinError:{},connectionState:{},
   saveProfile:noop,saveJoinDraft:noop,resetClockSync:noop,wsUrl:()=>'',apiRequests:{disconnect:()=>calls.push('cancel')},
   handleMessage:()=>{calls.push('message');return Promise.resolve();},renderConnectionState:noop,
   closeP2p:noop,stopClientHeartbeat:noop,appScreen:{classList:{contains:()=>false}},reconnectRelay:()=>calls.push('recover'),logLine:noop});

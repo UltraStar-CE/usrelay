@@ -1,3 +1,4 @@
+import {createPeerMedia} from '../peer-media.js';
 import {songLanguages, songInitial} from '/song-metadata.js';
 import {createApiRequests} from '/api-requests.js';
 import {loadSongs} from '/song-query.js';
@@ -20,6 +21,7 @@ const coverCacheDbStore = 'covers';
 const pageSize = 120;
 
 const $ = (id) => document.getElementById(id);
+const peerMedia = createPeerMedia(send, $('mediaRoute'));
 
 const ui = {
   joinScreen: $('joinScreen'),
@@ -134,10 +136,10 @@ const coverLoadControllers = new WeakMap();
 const coverObjectUrls = new Map();
 const missingCoverKeys = new Set();
 const pendingCoverImages = new Set();
-const maxActiveCoverLoads = 3;
+const maxActiveCoverLoads = 2;
 const maxCoverLoadAttempts = 6;
 const coverLoadTimeoutMs = 15000;
-const coverPreloadMarginPx = 900;
+const coverPreloadMarginPx = 200;
 const coverRetryDelayMs = 650;
 
 function sanitizeTheme(value) {
@@ -197,7 +199,7 @@ function wsUrl(pathname) {
   return url.toString();
 }
 
-const apiRequests = createApiRequests({send, nextId:()=>++state.commandId});
+const apiRequests = peerMedia.withCatalog(createApiRequests({send, nextId:()=>++state.commandId}));
 
 function send(message) {
   if (!state.ws || state.ws.readyState !== WebSocket.OPEN) return false;
@@ -701,7 +703,8 @@ function updateProgress() {
 function coverCacheKey(song) {
   const ref = songReference(song);
   if (!ref) return '';
-  return ref.artistTitleKey || publicSongKey(song) || ref.songKey || (Number.isInteger(ref.songId) ? `id:${ref.songId}` : `${normalizeText(ref.artist)}\u0000${normalizeText(ref.title)}`);
+  const library = state.libraryHash || state.songSelect?.libraryHash || state.roomId;
+  return JSON.stringify([library, song.catalogKey || ref.songKey || (ref.songId ?? ref.artistTitleKey)]);
 }
 
 function coverCacheFingerprint(song) {
@@ -755,7 +758,8 @@ function ensureCoverObserver() {
   if (coverObserver || !('IntersectionObserver' in window)) return coverObserver;
   coverObserver = new IntersectionObserver((entries) => {
     for (const entry of entries) {
-      if (!entry.isIntersecting) continue;
+      if (!entry.isIntersecting) { pendingCoverImages.delete(entry.target); continue; }
+      pendingCoverImages.add(entry.target);
       scheduleCoverLoadCheck();
     }
   }, { rootMargin: `${coverPreloadMarginPx}px 0px` });
@@ -818,10 +822,7 @@ function requeueCoverImage(img, delayMs = coverRetryDelayMs) {
   window.setTimeout(() => {
     if (!img.isConnected || img.dataset.coverLoading === '1') return;
     img.dataset.src = src;
-    pendingCoverImages.add(img);
-    const observer = ensureCoverObserver();
-    if (observer) observer.observe(img);
-    scheduleCoverLoadCheck();
+    queueCoverImage(img, src);
   }, retryDelay);
   return true;
 }
@@ -926,9 +927,8 @@ function queueCoverImage(img, src, immediate = false) {
     return;
   }
   const observer = ensureCoverObserver();
-  pendingCoverImages.add(img);
   if (observer) observer.observe(img);
-  scheduleCoverLoadCheck();
+  else { pendingCoverImages.add(img); scheduleCoverLoadCheck(); }
 }
 
 function coverColors(song) {
@@ -1392,7 +1392,7 @@ function previewAudioUrl(song, extension = '') {
   if (ref?.title) params.set('title', ref.title);
   const formatHint = normalizeAudioExtension(extension);
   if (formatHint) params.set('formatHint', formatHint);
-  const route = `/api/game-audio${formatHint ? `.${formatHint}` : ''}`;
+  const route = `/api/song-preview${formatHint ? `.${formatHint}` : ''}`;
   return `${route}?${params.toString()}`;
 }
 
@@ -1693,6 +1693,8 @@ function updatePartyView(message) {
 }
 
 async function handleMessage(message) {
+  if (message.purpose === 'media' && String(message.type).startsWith('p2p.'))
+    return peerMedia.receive(message);
   if (partyAudience.handle(message)) return;
   if (partyQuiz.handle(message)) return;
   if (partyFormation.handle(message)) return;
@@ -1741,6 +1743,7 @@ async function handleMessage(message) {
       role: message.role,
       name: message.name || state.name
     });
+    peerMedia.join(message);
     state.join = {code:state.displayCode, name:state.name,
       resume:{playerId:state.playerId, playerToken:state.playerToken}};
     ui.joinScreen.classList.add('hidden');
@@ -1759,6 +1762,7 @@ async function handleMessage(message) {
   }
 
   if (message.type === 'host.disconnected') {
+    peerMedia.close();
     partySeats.reset();
     waitForGame();
     return;
@@ -1768,6 +1772,7 @@ async function handleMessage(message) {
     if (state.hostRecovering && message.roomId === state.roomId) {
       state.hostRecovering = false;
       updateStatus('Connected');
+      peerMedia.join(message);
       requestCatalog({reason:'host-resumed'});
     }
     return;
@@ -1869,6 +1874,7 @@ function reconnect() {
   stopHeartbeat();
   window.clearTimeout(state.joinTimer);
   const ws = state.ws;
+  peerMedia.close();
   state.ws = null;
   ws?.close();
   const delay = Math.min(4000, 300 * 2 ** (state.retryAttempts || 0));
@@ -1893,6 +1899,7 @@ function leaveClosedRoom(reason = 'Game disconnected') {
   stopPreview();
   stopHeartbeat();
   const ws = state.ws;
+  peerMedia.close();
   state.ws = null;
   if (ws && ws.readyState !== WebSocket.CLOSED && ws.readyState !== WebSocket.CLOSING) {
     ws.close();
@@ -1984,6 +1991,7 @@ function connectAndJoin(displayCode, name, resume = null, useDefaultView = false
   ws.addEventListener('close', () => {
     if (state.ws !== ws) return;
     partySeats.reset();
+    peerMedia.close();
     state.ws = null;
     stopHeartbeat();
     if (state.playerId || state.recoveryDeadline) {
@@ -2008,6 +2016,7 @@ function leaveRoom() {
   stopPreview();
   stopHeartbeat();
   state.ws?.close();
+  peerMedia.close();
   state.ws = null;
   state.roomId = null;
   state.displayCode = null;
