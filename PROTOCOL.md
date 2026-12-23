@@ -152,6 +152,13 @@ renames and `party.formation.ready` require the organizer. The game can move org
 connected lobby member with `party.formation.transfer`, including an
 explicitly chosen spectator, without enrolling them as a singer.
 
+The host can publish up to 48 round options. For hide_lyrics, hide_notes,
+mute_music and mute_vocals, an optional companion key ending in `_coverage`
+sets the percentage of eligible lines when that effect is drawn. The original
+field sets the chance per song. Both use the same organizer-only option command.
+A nonpositive chance disables coverage editing, preserving the previous value.
+Hosts without these extra keys retain the single control.
+
 An optional native `roundSchema:{label,options:[{key,label,default,values:[{value,label}],maximum?}]}`
 advertises defaults for the Custom round. A formation snapshot includes this
 schema and `roundDefaults`, a map of option keys to integer values. The

@@ -122,3 +122,33 @@
 #partyFormation .formation-slider input {
   padding: 0;
 }
+
+#partyFormation .formation-effect {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: .65rem;
+  padding: .3rem 0 .45rem;
+  margin: 0;
+  border: 0;
+}
+
+#partyFormation .formation-effect legend {
+  padding: 0;
+  font-weight: 650;
+}
+
+#partyFormation .formation-effect label {
+  display: grid;
+  grid-template-rows: 1fr auto;
+  gap: .2rem;
+  min-width: 0;
+  font-size: .9rem;
+}
+
+#partyFormation .formation-effect select {
+  min-width: 0;
+  width: 100%;
+  min-height: 2.75rem;
+  font-size: 1rem;
+}

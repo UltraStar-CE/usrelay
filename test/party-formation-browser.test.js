@@ -12,6 +12,7 @@ class Element {
     return this.childrenBySelector.get(selector);
   }
   closest() { return this; }
+  setAttribute(name, value) { this[name] = value; }
   addEventListener(name, handler) { this.handlers[name] = handler; }
   append(...children) { this.children.push(...children); }
   replaceChildren(...children) { this.children = children; }
@@ -136,4 +137,37 @@ test('a guest can queue and cancel signup during play, then joins when teams ope
   assert.equal(sent[1].phoneMic,false);
   ui.reset();
   assert.equal(signup.hidden,true);
+});
+
+test('paired chance and coverage follow the host and game defaults', () => {
+  const {organizer,sent,ui} = setupFormation();
+  const values = [0,5,10,50,100].map(value => ({value,label:String(value)}));
+  const effect = {key:'hide_lyrics', label:'Hide lyrics (%)', values};
+  const coverage = {key:'hide_lyrics_coverage', label:'Share of lines', values};
+  const state = {
+    type:'party.formation.state', status:'forming', lobbyId:'effects', revision:1,
+    hostPlayerId:'local', formTeamsTogether:true, minTeams:1,
+    participants:[{playerId:'local',connected:true,teamId:'one'}], teams:[{id:'one',name:'One'}],
+    roundDefaults:{hide_lyrics:50,hide_lyrics_coverage:5},
+    roundSchema:{label:'Settings', options:[effect,coverage]},
+  };
+  const grid = () => organizer.children[0].children[0].children[0].children[1];
+  ui.handle({...state,hostPlayerId:'other'});
+  assert.equal(grid().children[0].children[2].children[1].disabled,true);
+  ui.handle(state);
+  assert.equal(grid().children.length,1);
+  const [title,chance,lines] = grid().children[0].children;
+  assert.equal(title.textContent,'Hide lyrics');
+  assert.equal(chance.children[1].value, 50);
+  assert.equal(lines.children[1].value, 5);
+  lines.children[1].value = '10';
+  lines.children[1].handlers.change();
+  assert.equal(sent[0].key,'hide_lyrics_coverage');
+  assert.equal(sent[0].value,10);
+  ui.handle({type:'party.formation.ack',lobbyId:'effects',requestId:sent[0].requestId,accepted:true});
+  ui.handle({...state,revision:2,roundDefaults:{hide_lyrics:0,hide_lyrics_coverage:10}});
+  assert.equal(grid().children[0].children[2].children[1].disabled,true);
+  ui.handle({...state,revision:3,roundSchema:{label:'Settings',options:[effect]}});
+  assert.equal(grid().children[0].className,'formation-slider');
+  ui.reset();
 });
