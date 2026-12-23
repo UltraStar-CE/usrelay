@@ -1507,6 +1507,8 @@ function flushPreviewQueue(requestId, request) {
     request.queuedBytes -= chunk.length;
     if (request.budget) request.budget.outBytes += chunk.length;
     request.blocked = !request.res.write(chunk);
+    // Older hosts can finish sending long before their paced queue drains.
+    request.timer?.refresh();
     if (request.blocked) break;
   }
   if (request.hostEnded && !request.queue.length) endPreviewRequest(requestId, 200, '');

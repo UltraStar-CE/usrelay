@@ -891,6 +891,21 @@ test('local HTTP playback preserves a ranged response across multiple WebSocket 
     assert.ok(Buffer.from(await result.arrayBuffer()).equals(data));
   });
 
+test('paced legacy covers keep their timeout alive after the host finishes',
+  {timeout:15000}, async t => {
+    const {createRoom,port} = await startRelay(t);
+    const {host,room} = await createRoom({});
+    const data = Buffer.alloc(512 * 1024, 42);
+    const pending = fetch('http://127.0.0.1:' + port +
+      '/api/song-cover?roomId=' + room.roomId + '&songId=12&timeoutMs=3000');
+    const {requestId} = await host.read('song.preview.request');
+    host.send({type:'song.preview.meta',requestId,contentLength:data.length,contentType:'image/png'});
+    for (let i=0; i<data.length; i+=16384)
+      host.send({type:'song.preview.chunk',requestId,data:data.subarray(i,i+16384).toString('base64')});
+    host.send({type:'song.preview.end',requestId});
+    assert.ok(Buffer.from(await (await pending).arrayBuffer()).equals(data));
+  });
+
 test('fallback media requests are paced, reserve playback slots and report private aggregate stats',
   {timeout:10000}, async t => {
     const {createRoom,port} = await startRelay(t, {USDX_DEBUG_TOKEN:'fixture'});

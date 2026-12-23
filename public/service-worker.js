@@ -14,11 +14,13 @@ self.addEventListener('fetch', event => {
 
 function mediaRequest(request) {
   const url = new URL(request.url);
-  const match = /^\/api\/(song-cover|song-preview|game-audio)(?:\.[a-z0-9]+)?$/i.exec(url.pathname);
+  const match = /^\/api\/(song-cover|song-preview|game-audio)(?:\.([a-z0-9]+))?$/i.exec(url.pathname);
   const params = url.searchParams;
   if (url.origin !== self.location.origin || !match || !params.get('roomId') ||
       !/^\d+$/.test(params.get('songId'))) return;
   const fields = {purpose:match[1], songId:Number(params.get('songId'))};
+  const hint = params.get('formatHint') || match[2];
+  if (hint) fields.formatHint = hint.toLowerCase();
   if (params.get('audioSource')) {
     fields.audioSource = params.get('audioSource');
     fields.songSeq = Number(params.get('songSeq'));

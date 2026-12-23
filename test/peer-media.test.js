@@ -41,9 +41,9 @@ function setup(t, respond) {
   const media = createPeerMedia(()=>true, badge, worker);
   t.after(() => {media.close(); globalThis.RTCPeerConnection = old;});
   media.join({roomId:'abc',p2p:{peerMediaV1:true}});
-  function get(path, headers={}) {
+  function get(path, headers={}, query="") {
     let result;
-    const request = new Request('https://test.invalid/api/' + path + '?roomId=abc&songId=0',{headers});
+    const request = new Request('https://test.invalid/api/' + path + '?roomId=abc&songId=0'+query,{headers});
     events.fetch({clientId:'client', request, respondWith(p){result=p;}});
     return result;
   }
@@ -62,6 +62,19 @@ test('direct cover, preview and game audio use bounded credits without HTTP', as
   assert.deepEqual(h.sent.filter(m=>m.bytes).map(m=>m.bytes),[131072,131072,131072]);
   assert.equal(h.badge.dataset.route,'Direct');
   assert.deepEqual(h.relayed,[]);
+});
+
+test('direct media keeps format hints on extension and query retries', async t => {
+  const hints = [];
+  const h = setup(t, (req,reply) => {
+    hints.push(req.formatHint);
+    reply('meta',{statusCode:200,contentType:'audio/ogg',contentLength:3});
+    reply('chunk',{data:btoa('abc')});
+    reply('end');
+  });
+  await (await h.get('game-audio.OGG')).text();
+  await (await h.get('song-preview.mp3', {}, '&formatHint=OPUS')).text();
+  assert.deepEqual(hints,['ogg','opus']);
 });
 
 test('a failed peer resumes the exact unconsumed range via HTTP', async t => {
