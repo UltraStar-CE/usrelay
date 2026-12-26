@@ -1,3 +1,25 @@
+#partyAudience[data-kind="vote"]:not([hidden]) {
+  display: grid;
+  gap: .6rem;
+  padding: .875rem;
+}
+
+#partyAudience[data-kind="vote"] h3 { margin: 0 0 .25rem; }
+
+#partyAudience[data-kind="vote"] button {
+  min-height: 48px;
+  padding: .65rem;
+  overflow-wrap: anywhere;
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+#partyAudience[data-kind="vote"] button:disabled {
+  opacity: 1;
+  background: var(--panel-2, var(--surface-soft));
+  color: var(--muted);
+}
+
 #partyFormationSignup:not([hidden]) {
   display: grid;
   gap: .55rem;
