@@ -21,6 +21,9 @@
   margin-bottom: .35rem;
 }
 
+#partyFormation :is(h2, [data-formation-role]) { overflow-wrap: anywhere; }
+#partyFormation [data-formation-mic-choice]:has(input:not(:checked)) small { display: none; }
+
 #partyFormation [data-formation-players] {
   padding-inline-start: 1.25rem;
 }

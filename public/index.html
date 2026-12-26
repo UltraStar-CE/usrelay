@@ -38,10 +38,10 @@
         </section>
         <details>
           <summary>First time here?</summary>
-          <p class="fine">Enter the room code shown by the game. In Mic, choose a free slot
-            and press Start Mic; your browser asks for microphone permission. Songs lets
-            you browse and preview the host's collection. Hearts are preferences; Party
-            uses matching preferences to choose songs. You can always use the normal buttons.</p>
+          <p class="fine">Enter the code on the game screen and your name. In Party, join a team or
+            watch and cheer. You don't need to use your phone as a microphone.</p>
+          <p class="fine">If you want to sing through your phone, select a free slot in Mic or request
+            a phone mic on your team. Once assigned, tap Start Mic and allow microphone access.</p>
         </details>
         <div id="joinError" class="error" role="alert"></div>
       </section>
@@ -91,19 +91,19 @@
         <section id="partyFormation" class="panel" hidden>
           <h2>Join the Party</h2>
           <p data-formation-join-help></p>
-          <button type="button" data-formation-join>Join as a singer</button>
+          <button type="button" data-formation-join>Join a team</button>
+          <button type="button" class="secondary" data-formation-observe>Watch and cheer</button>
           <p data-formation-role></p>
           <label>Team <select data-formation-team></select></label>
           <div data-formation-mic-choice hidden>
             <label class="check-row"><input type="checkbox" data-formation-mic> Request this phone as your mic</label>
-            <small>The game assigns microphones before the round. Start your mic from the Mic tab when assigned.</small>
+            <small>When assigned, open Mic and tap Start Mic.</small>
           </div>
           <form data-formation-create hidden>
             <label>New team name <input maxlength="32" required></label>
             <button type="submit" class="secondary">Create and join team</button>
           </form>
           <ul data-formation-players></ul>
-          <button type="button" class="secondary" data-formation-observe>Watch as spectator</button>
           <details data-formation-organizer hidden>
             <summary>Organizer settings</summary>
             <label>Team to edit <select></select></label>
@@ -232,7 +232,7 @@
         </section>
 
         <section id="partyPanel" class="panel tab-panel hidden">
-          <p id="nativePartyStatus">Waiting for the game. Your next Party action will appear here.</p>
+          <p id="nativePartyStatus">Watch the game screen. Your next action will appear here.</p>
           <section class="remote-list">
             <div class="section-head">
               <strong>Now / Next</strong>
@@ -411,59 +411,6 @@
         </section>
 
         <section id="settingsPanel" class="panel tab-panel hidden">
-          <details class="remote-list">
-            <summary>Advanced microphone and timing</summary>
-            <p class="fine">Normally no adjustment is needed. Change these only to troubleshoot your microphone or device playback.</p>
-          <section class="remote-list">
-            <div class="section-head">
-              <strong>Audio</strong>
-              <span class="muted">stored on this phone</span>
-            </div>
-            <label class="check-row">
-              <input id="noiseSuppressionInput" type="checkbox">
-              Noise suppression
-            </label>
-            <label class="check-row">
-              <input id="echoCancellationInput" type="checkbox">
-              Echo cancellation
-            </label>
-            <label hidden>Test audio source
-              <select id="testAudioInput">
-                <option value="0">Real microphone</option>
-                <option value="65">Test tone: 65 Hz (deep voice)</option>
-                <option value="220">Test tone: 220 Hz</option>
-                <option value="440">Test tone: 440 Hz</option>
-                <option value="-1">Alignment test: C2 ↔ F2 with song</option>
-              </select>
-            </label>
-            <p class="fine" hidden>Test tones use the normal audio path without microphone access, so screen sharing can stay on. This choice resets when the page reloads. Test scores are synthetic.</p>
-            <button type="button" id="testAudioStartButton" hidden disabled>Start test audio</button>
-            <button type="button" id="stopAudioButton" class="secondary">Stop audio</button>
-          </section>
-          <section class="remote-list">
-            <div class="section-head">
-              <strong>Target Drift</strong>
-              <span id="targetDriftValueLabel" class="muted">0 ms</span>
-            </div>
-            <div class="delay-row">
-              <button type="button" id="targetDriftMinusButton">-</button>
-              <input id="targetDriftInput" type="number" min="-500" max="500" step="10" value="0">
-              <button type="button" id="targetDriftPlusButton">+</button>
-            </div>
-          </section>
-          <section class="remote-list">
-            <div class="section-head">
-              <strong>Microphone timing trim</strong>
-              <span id="micDelayValueLabel" class="muted">0 ms</span>
-            </div>
-            <div class="delay-row">
-              <button type="button" id="micDelayMinusButton">-</button>
-              <input id="micDelayInput" aria-label="Microphone timing trim" type="number" min="-500" max="500" step="10" value="0">
-              <button type="button" id="micDelayPlusButton">+</button>
-            </div>
-            <p class="fine">Normally leave at 0 ms. This per-player adjustment is added once to the game's automatic compensation. Positive values compensate extra input delay; negative values reduce it.</p>
-          </section>
-          </details>
           <section class="remote-list">
             <div class="section-head">
               <strong>Phone</strong>
@@ -577,11 +524,66 @@
             </dl>
             </details>
           </section>
+          <details class="remote-list">
+            <summary>Advanced microphone and timing</summary>
+            <p class="fine">Normally no adjustment is needed. Change these only to troubleshoot your microphone or device playback.</p>
           <section class="remote-list">
             <div class="section-head">
-              <strong>Diagnostics</strong>
+              <strong>Audio</strong>
+              <span class="muted">stored on this phone</span>
+            </div>
+            <label class="check-row">
+              <input id="noiseSuppressionInput" type="checkbox">
+              Noise suppression
+            </label>
+            <label class="check-row">
+              <input id="echoCancellationInput" type="checkbox">
+              Echo cancellation
+            </label>
+            <label hidden>Test audio source
+              <select id="testAudioInput">
+                <option value="0">Real microphone</option>
+                <option value="65">Test tone: 65 Hz (deep voice)</option>
+                <option value="220">Test tone: 220 Hz</option>
+                <option value="440">Test tone: 440 Hz</option>
+                <option value="-1">Alignment test: C2 ↔ F2 with song</option>
+              </select>
+            </label>
+            <p class="fine" hidden>Test tones use the normal audio path without microphone access, so screen sharing can stay on. This choice resets when the page reloads. Test scores are synthetic.</p>
+            <button type="button" id="testAudioStartButton" hidden disabled>Start test audio</button>
+            <button type="button" id="stopAudioButton" class="secondary">Stop audio</button>
+          </section>
+          <section class="remote-list">
+            <div class="section-head">
+              <strong>Target Drift</strong>
+              <span id="targetDriftValueLabel" class="muted">0 ms</span>
+            </div>
+            <div class="delay-row">
+              <button type="button" id="targetDriftMinusButton">-</button>
+              <input id="targetDriftInput" type="number" min="-500" max="500" step="10" value="0">
+              <button type="button" id="targetDriftPlusButton">+</button>
+            </div>
+          </section>
+          <section class="remote-list">
+            <div class="section-head">
+              <strong>Microphone timing trim</strong>
+              <span id="micDelayValueLabel" class="muted">0 ms</span>
+            </div>
+            <div class="delay-row">
+              <button type="button" id="micDelayMinusButton">-</button>
+              <input id="micDelayInput" aria-label="Microphone timing trim" type="number" min="-500" max="500" step="10" value="0">
+              <button type="button" id="micDelayPlusButton">+</button>
+            </div>
+            <p class="fine">Normally leave at 0 ms. This per-player adjustment is added once to the game's automatic compensation. Positive values compensate extra input delay; negative values reduce it.</p>
+          </section>
+          </details>
+          <section class="remote-list">
+            <div class="section-head">
+              <strong>Status</strong>
               <span id="connectionState" class="muted">disconnected</span>
             </div>
+            <details>
+              <summary>Connection diagnostics</summary>
             <dl class="metrics">
               <div><dt>Clock round trip</dt><dd id="rttValue">--</dd></div>
               <div><dt>Audio round trip</dt><dd id="audioRoundTripValue">Not measured</dd></div>
@@ -596,6 +598,7 @@
             </dl>
             <button type="button" id="toggleDebugButton" class="secondary" hidden>Toggle Debug Output</button>
             <pre id="eventLog" class="hidden"></pre>
+            </details>
           </section>
         </section>
       </section>

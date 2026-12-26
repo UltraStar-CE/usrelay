@@ -12,9 +12,12 @@ transitions. The relay serves the companion and connects it to the game.
 2. The room link opens the view selected in the game: **Full client**,
    **Catalog**, or **Radio**. If the game switches views, the companion
    follows using the same room identity. Older games may offer more than one view.
-3. In the Full client, choose an available microphone slot and press **Start
-   Mic**, then grant browser microphone permission. Local microphone slots
-   reported as occupied by the game cannot be claimed from a phone.
+3. In Party, choose **Join a team** or **Watch and cheer** when teams open.
+   The phone microphone is optional. During a round, **Join next round**
+   queues a signup on this phone until the game opens team changes.
+4. To use the phone as a microphone in the Full client, request it on your
+   team or choose an available slot in Mic. Once assigned, press **Start Mic**
+   and grant microphone access. Slots occupied by local mics stay unavailable.
 
 Use a current USCE release or build from [USCE main](https://github.com/UltraStar-CE/USCE).
 Controls depend on the capabilities the running game advertises. The game
