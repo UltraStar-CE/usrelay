@@ -19,7 +19,7 @@ class Element {
   before(element) { this.previous = element; }
 }
 
-function setupFormation() {
+function setupFormation(canUseMic = true) {
   const stored = new Map([['usce.party.organizerPreferences.v1', JSON.stringify({choir:2, cues:3, team_highscores:0})]]);
   const document = {
     createElement: () => new Element(document),
@@ -46,9 +46,41 @@ function setupFormation() {
   document.getElementById = () => signup;
   const sent = [];
   const ui = createPartyFormation({panel, identity:()=>({playerId:'local'}),
-    send: message => { sent.push(message); return true; }, canUseMic:true});
+    send: message => { sent.push(message); return true; }, canUseMic});
   return {stored,panel,organizer,signup,sent,ui};
 }
+
+test('joining uses the game mic and shows the confirmed team across companion views', () => {
+  for (const canUseMic of [true, false]) {
+    const {panel, organizer, sent, ui} = setupFormation(canUseMic);
+    const field = name => panel.querySelector(`[data-formation-${name}]`);
+    const host = {playerId:'host', name:'Jo', connected:true, teamId:'red'};
+    const view = {type:'party.formation.state', lobbyId:'lobby', status:'forming', revision:1,
+      formTeamsTogether:true, hostPlayerId:'host', participants:[host],
+      teams:[{id:'red', name:'Red'}, {id:'blue', name:'Blue'}]};
+    ui.handle(view);
+    assert.equal(field('join').textContent, 'Join a team');
+    assert.equal(field('observe').textContent, 'Watch and cheer');
+    assert.equal(field('mic-choice').hidden, true);
+    assert.equal(organizer.hidden, true);
+    field('join').handlers.click();
+    assert.equal(sent[0].phoneMic, false);
+    assert.equal(sent[0].spectator, false);
+    assert.equal(panel.querySelector('h2').textContent, 'Join the Party');
+    ui.handle({type:'party.formation.ack', lobbyId:'lobby', requestId:sent[0].requestId, accepted:true});
+    const me = {playerId:'local', connected:true, teamId:'blue', spectator:false};
+    ui.handle({...view, revision:2, participants:[host, me]});
+    assert.equal(panel.querySelector('h2').textContent, 'Your team: Blue');
+    assert.equal(field('role').textContent, 'Waiting for Jo to confirm teams.');
+    assert.equal(field('mic-choice').hidden, !canUseMic);
+    assert.equal(field('mic').checked, false);
+    ui.handle({...view, revision:3, participants:[host, {...me, spectator:true, teamId:''}]});
+    assert.equal(panel.querySelector('h2').textContent, 'Watching the Party');
+    assert.equal(field('mic-choice').hidden, true);
+    assert.equal(field('join').hidden, false);
+    ui.reset();
+  }
+});
 
 test('new organizers restore compatible preferences and remember accepted changes on this device', () => {
   const {stored,panel,organizer,sent,ui} = setupFormation();

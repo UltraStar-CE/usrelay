@@ -1354,7 +1354,7 @@ body.radio-view .app-version { display:none; }
 #appScreen.native-party [data-regular-mic],
 #nativePartyStatus { display: none; }
 #appScreen.native-party #nativePartyStatus { display: block; }
-#appScreen.native-party:has(> :is(#partyAudience, #partyFormation, #partyFormationSignup, #partySeats):not([hidden])) #nativePartyStatus { display: none; }
+#appScreen.native-party:has(> :is(#partyAudience, #partyFormation, #partyFormationSignup, #partySeats):not([hidden])) #partyPanel { display: none; }
 #appScreen.native-party.quiz-visible > :is(.tabs, #settingsPanel, #partyFormationSignup):not(.hidden, [hidden]) { display: grid; }
 #appScreen.native-party.quiz-visible .tab[data-tab="mic"] { display: none; }
 #partyQuiz form { display: grid; gap: .75rem; }

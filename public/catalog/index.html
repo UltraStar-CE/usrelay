@@ -83,23 +83,23 @@
           <p role="status"></p>
           <button type="button">Join next round</button>
         </section>
-        <p id="nativePartyStatus">Waiting for the game. Your next Party action will appear here.</p>
+        <p id="nativePartyStatus">Watch the game screen. Your next action will appear here.</p>
         <section id="partyFormation" class="panel" hidden>
           <h2>Join the Party</h2>
           <p data-formation-join-help></p>
-          <button type="button" data-formation-join>Join as a singer</button>
+          <button type="button" data-formation-join>Join a team</button>
+          <button type="button" class="secondary" data-formation-observe>Watch and cheer</button>
           <p data-formation-role></p>
           <label>Team <select data-formation-team></select></label>
           <div data-formation-mic-choice hidden>
             <label class="check-row"><input type="checkbox" data-formation-mic> Request this phone as your mic</label>
-            <small>The game assigns microphones before the round. Start your mic from the Mic tab when assigned.</small>
+            <small>When assigned, open Mic and tap Start Mic.</small>
           </div>
           <form data-formation-create hidden>
             <label>New team name <input maxlength="32" required></label>
             <button type="submit" class="secondary">Create and join team</button>
           </form>
           <ul data-formation-players></ul>
-          <button type="button" class="secondary" data-formation-observe>Watch as spectator</button>
           <details data-formation-organizer hidden>
             <summary>Organizer settings</summary>
             <label>Team to edit <select></select></label>

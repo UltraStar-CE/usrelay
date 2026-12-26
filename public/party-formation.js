@@ -354,14 +354,18 @@ export function createPartyFormation({panel, identity, send, canUseMic}) {
       signupButton.hidden = false;
       signupButton.textContent = signupWanted && !signupRequest ? 'Cancel signup' : 'Join next round';
       signupStatus.textContent = signupRequest ? 'Opening team signup...'
-        : signupError || (signupWanted ? 'You are queued for team signup when this round finishes.'
-          : 'Join a team for the next round. You can sing with a game microphone.');
+        : signupError || (signupWanted ? 'You are queued. Stay connected until teams open.'
+          : signup?.status === 'available' ? 'Team signup is open. No phone mic needed.'
+          : 'Keep watching or sign up now for the next round. No phone mic needed.');
     }
     panel.hidden = !view;
     panel.parentElement.classList.toggle('forming-party',Boolean(view));
     if (!view) return;
-    title.textContent = view.micOnly ? 'Microphones for this round' : view.betweenRounds ? 'Next round teams' : 'Join the Party';
     const mine = view.participants.find(player => player.playerId === identity().playerId);
+    const myTeam = view.teams.find(team => team.id === mine?.teamId);
+    title.textContent = view.micOnly ? 'Microphones for this round' :
+      mine?.spectator ? 'Watching the Party' : myTeam ? 'Your team: ' + myTeam.name :
+      mine ? 'Choose your team' : view.betweenRounds ? 'Next round teams' : 'Join the Party';
     const hosting = Boolean(view.hostPlayerId) && view.hostPlayerId === identity().playerId;
     const hostName = view.participants.find(player => player.playerId === view.hostPlayerId)?.name;
     const enabled = view.status === 'forming' && !pending;
@@ -386,14 +390,13 @@ export function createPartyFormation({panel, identity, send, canUseMic}) {
     mic.checked = Boolean(mine?.phoneMic);
     join.hidden = view.status === 'ready' || view.micOnly || Boolean(mine && !mine.spectator);
     join.disabled = !enabled;
-    join.textContent = view.betweenRounds ? 'Join next round' : 'Join as a singer';
+    join.textContent = view.betweenRounds ? 'Join next round' : 'Join a team';
     joinHelp.hidden = join.hidden;
-    joinHelp.textContent = view.betweenRounds ? 'Join a team for the next round. You can sing with a game microphone.'
-      : 'Join to choose a team and sing with a game microphone.';
-    if (!view.betweenRounds && canUseMic) joinHelp.textContent += ' You can use your phone as a mic after joining.';
+    joinHelp.textContent = canUseMic ? 'Sing with a game mic or request a phone mic after joining.'
+      : 'Sing with a game mic. No phone mic needed.';
     observe.hidden = view.status === 'ready' || view.micOnly || Boolean(mine?.spectator);
     observe.disabled = !enabled;
-    observe.textContent = mine ? 'Switch to spectator' : 'Watch as spectator';
+    observe.textContent = mine ? 'Switch to spectator' : 'Watch and cheer';
     choice.closest('label').hidden = view.status === 'ready' || view.micOnly || !mine || mine.spectator;
     choice.disabled = !enabled;
     micChoice.hidden = view.status === 'ready' || !canUseMic || !mine || mine.spectator;
@@ -425,9 +428,14 @@ export function createPartyFormation({panel, identity, send, canUseMic}) {
     name.disabled = rename.disabled = !enabled;
     role.textContent = view.status === 'ready' ? (view.betweenRounds ? 'Roster ready for the next round.' : 'Teams are ready.') :
       view.status === 'checking' ? 'Waiting for the game to approve the teams.' :
-      view.micOnly ? 'Singers can choose a game mic or their phone mic before the song.' :
+      view.micOnly ? (micChoice.hidden ? 'Wait for the game to start the round.' : 'Choose your microphone before the song starts.') :
+      mine && !mine.spectator && !myTeam ? 'Pick a team below to finish joining.' :
+      hosting && unassigned.length ? 'Waiting for singers to choose a team.' :
+      hosting && assigned.some(person => !person.connected) ? 'Waiting for disconnected singers to return.' :
       hosting && activeTeamCount < requiredTeams ? needTeams :
-      hosting ? 'You organize this lobby.' : hostName ? hostName + ' organizes this lobby.' : 'The first player to join becomes the organizer.';
+      hosting ? 'Confirm teams when everyone is ready.' :
+      mine ? (hostName ? 'Waiting for ' + hostName + ' to confirm teams.' : 'Waiting for the game to confirm teams.') :
+      hostName ? hostName + ' organizes this lobby.' : '';
     players.replaceChildren();
     for (const team of view.teams) {
       const row = panel.ownerDocument.createElement('li');
