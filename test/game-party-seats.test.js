@@ -968,3 +968,25 @@ test('all views may negotiate media bound to their own identity, with quiz gatin
   await host.read('p2p.offer',m=>m.attempt===3);
   assert.ok(!host.messages.some(m=>m.type==='p2p.offer' && m.attempt===2));
 });
+
+test('only the controller may use a current joker during native Party song selection', {timeout:10000}, async t => {
+  const {createRoom,phone} = await startRelay(t);
+  const {host,room} = await createRoom({capabilities:['managedCompanionRolesV1']});
+  const {client} = await phone(room,'Controller');
+  const {client:guest} = await phone(room,'Guest',2);
+  const request = {type:'control.command', command:'song.joker', commandId:61,
+    args:{index:0,itemIndex:5,text:'use'}};
+  host.send({type:'game.state',state:'song_select',partyActive:true});
+  await client.read('game.state', msg=>msg.partyActive===true);
+  client.send(request);
+  assert.equal((await client.read('ack', msg=>msg.commandId===61)).reason,'joker_unavailable');
+  host.send({type:'song.select.state',apiCapabilities:['song.joker'],jokers:{revision:5}});
+  await client.read('song.select.state', msg=>msg.jokers?.revision===5);
+  guest.send({...request,commandId:62});
+  assert.equal((await guest.read('ack', msg=>msg.commandId===62)).reason,'not_controller');
+  client.send({...request,commandId:63,args:{...request.args,itemIndex:4}});
+  assert.equal((await client.read('ack', msg=>msg.commandId===63)).reason,'joker_unavailable');
+  client.send({...request,commandId:64});
+  assert.deepEqual((await host.read('control.command', msg=>msg.commandId===64)).args,request.args);
+  assert.ok(!host.messages.some(msg=>msg.type==='control.command' && [61,62,63].includes(msg.commandId)));
+});

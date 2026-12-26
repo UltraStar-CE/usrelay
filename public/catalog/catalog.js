@@ -4,6 +4,7 @@ import {createApiRequests} from '/api-requests.js';
 import {loadSongs} from '/song-query.js';
 import {followCompanionView, partyActiveFromState, renderCompanionViews, renderPartyHome} from '/companion-views.js';
 import {createPartySeats} from '/party-seats.js';
+import {createPartyJokers} from '/party-jokers.js';
 import {createPartyAudience} from '/party-audience.js';
 import {createPartyQuiz} from '/party-quiz.js';
 import {createPartyFormation} from '/party-formation.js';
@@ -1255,7 +1256,7 @@ function promptForPlaylistSelect(select = ui.bulkPlaylistSelect) {
 
 function sendControl(command, args = {}, sourceButton = null) {
   if (command.startsWith('playlist.') && state.role !== 'controller') return false;
-  const commandId = `catalog_${state.commandId++}`;
+  const commandId = command === 'song.joker' ? state.commandId++ : `catalog_${state.commandId++}`;
   const ok = send({
     type: 'control.command',
     command,
@@ -1673,6 +1674,8 @@ const partyQuiz = createPartyQuiz({panel:document.getElementById('partyQuiz'), s
 const partyFormation = createPartyFormation({panel:document.getElementById('partyFormation'),
   identity:()=>state, send, canUseMic:false});
 
+const partyJokers = createPartyJokers(document.getElementById('partyJokers'), sendControl);
+
 function updatePartyView(message) {
   const active = partyActiveFromState(message, state.partyActive);
   renderPartyHome(active, state.name);
@@ -1693,6 +1696,7 @@ function updatePartyView(message) {
 }
 
 async function handleMessage(message) {
+  partyJokers.handle(message);
   if (message.purpose === 'media' && String(message.type).startsWith('p2p.'))
     return peerMedia.receive(message);
   if (partyAudience.handle(message)) return;
@@ -1842,6 +1846,7 @@ function stopHeartbeat() {
 
 function waitForGame() {
   state.hostRecovering = true;
+  partyJokers.suspend();
   partyAudience.suspend();
   state.requestId = '';
   state.catalogInFlight = false;
@@ -1891,6 +1896,7 @@ function leaveClosedRoom(reason = 'Game disconnected') {
   state.join = null;
   state.hostRecovering = false;
   partySeats.reset();
+  partyJokers.reset();
   partyAudience.reset();
   partyFormation.reset();
   partyQuiz.reset();
@@ -2010,6 +2016,7 @@ function leaveRoom() {
   state.join = null;
   state.hostRecovering = false;
   partySeats.reset();
+  partyJokers.reset();
   partyAudience.reset();
   partyFormation.reset();
   partyQuiz.reset();

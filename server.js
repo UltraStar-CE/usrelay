@@ -2816,6 +2816,15 @@ async function handleClientMessage(conn, msg) {
       });
       return;
     }
+    if (command === 'song.joker' && (room.gameState?.partyActive !== true ||
+        room.gameState.state !== 'song_select' ||
+        !room.lastSongSelectState?.apiCapabilities?.includes('song.joker') ||
+        !Number.isInteger(msg.args?.itemIndex) ||
+        room.lastSongSelectState.jokers?.revision !== msg.args.itemIndex)) {
+      conn.sendJson({type:'ack', protocol:protocolVersion, commandId:msg.commandId,
+        accepted:false, reason:'joker_unavailable', gameStateSeq:room.gameState?.seq || 0});
+      return;
+    }
     if (command === 'continuous.start' && room.gameState?.partyActive === true) {
       conn.sendJson({type:'ack', protocol:protocolVersion, commandId:msg.commandId,
         accepted:false, reason:'native_party_active', gameStateSeq:room.gameState.seq});

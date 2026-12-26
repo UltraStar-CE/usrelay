@@ -16,7 +16,7 @@ function harness() {
     deviceMusicKey: 'song:3',
     deviceMusicAudio: { pause() { pauses++; }, removeAttribute() {}, load() {} }
   };
-  const context = vm.createContext({ state,
+  const context = vm.createContext({ state, partyJokers:{handle(){}},
     digitalCalibration:new DigitalCalibration({send(){},startWave(){},stopWave(){}}),
     clearTimeout: id => cleared.push(id), clearInterval: id => cleared.push(id),
     isDeviceMusicErrorStatus: () => false, setDeviceMusicStatus() {},
