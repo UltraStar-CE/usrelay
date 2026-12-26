@@ -22,6 +22,7 @@ export class PartyAudience {
     if (id === this.id) return false;
     Object.assign(this, {id, kind, targets, end:this.now() + durationMs, spectators:new Set(spectators),
       counts:targets.map(() => 0), last:new Map(), requests:new Map(), burst:{}});
+    this.medals = kind === 'vote' && message.medals === true ? new Map() : null;
     this.supporters = kind === 'cheer' ? new Map() : null;
     this.reactionLimits = kind === 'reaction' ? new Map() : null;
     this.targetBursts = hasReactionControls(kind) ? targets.map(() => new Map()) : null;
@@ -34,7 +35,9 @@ export class PartyAudience {
     return {type:'party.audience.state', id:this.id, kind:this.kind, targets:this.targets,
       remainingMs:this.remaining(), eligible:this.spectators.has(playerId),
       ...(this.suspended && {suspended:true}),
-      voted:['vote', 'challenge'].includes(this.kind) && this.last.has(playerId)};
+      ...(this.medals && {awards:[...(this.medals.get(playerId) || [])]}),
+      voted:this.medals ? this.medals.get(playerId)?.length === Math.min(3,this.targets.length) :
+        ['vote', 'challenge'].includes(this.kind) && this.last.has(playerId)};
   }
 
   setReactionEligibility(playerId, eligible) {
@@ -59,6 +62,14 @@ export class PartyAudience {
         !Number.isInteger(target) || target < 0 || target >= this.targets.length ||
         (this.targetBursts && !reactions.has(reaction))) return false;
     this.requests.set(playerId, sequence);
+    if (this.medals) {
+      const picks = this.medals.get(playerId) || [];
+      if (picks.length >= 3 || picks.includes(target)) return false;
+      this.counts[target] += 3 - picks.length;
+      picks.push(target);
+      this.medals.set(playerId,picks);
+      return true;
+    }
     const last = this.last.get(playerId);
     const single = ['vote', 'challenge'].includes(this.kind);
     const now = this.now();
@@ -103,6 +114,7 @@ export class PartyAudience {
     const burst = this.burst;
     this.burst = {};
     const result = {type:'party.audience.result', id:this.id, kind:this.kind, counts:[...this.counts], burst, closed};
+    if (this.medals) result.medalMax = 3 * this.medals.size;
     if (bursts) result.bursts = bursts;
     return result;
   }

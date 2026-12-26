@@ -642,6 +642,16 @@ test('native audience windows authenticate ballots, retain reconnect votes and s
   const noVotes = await host.read('party.audience.result', m => m.id === 'vote-17' && m.closed);
   assert.deepEqual(noVotes.counts,[0,0]);
 
+  host.send({...state,id:'medals',medals:true,durationMs:1200});
+  await resumed.read('party.audience.state', m => m.id === 'medals' && m.eligible);
+  resumed.send({...ballot,id:'medals',target:1,sequence:3});
+  await resumed.read('party.audience.state', m => m.awards?.[0] === 1);
+  resumed.send({...ballot,id:'medals',target:0,sequence:4});
+  await resumed.read('party.audience.state', m => m.id === 'medals' && m.voted);
+  const medals = await host.read('party.audience.result', m => m.id === 'medals' && m.closed);
+  assert.deepEqual(medals.counts,[2,3]);
+  assert.equal(medals.medalMax,3);
+
   const empty = await createRoom();
   empty.host.send({...state,id:'vote-empty',durationMs:100});
   assert.deepEqual((await empty.host.read('party.audience.result', m => m.closed)).counts,[0,0]);
