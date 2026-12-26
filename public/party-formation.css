@@ -58,6 +58,7 @@
   flex: none;
 }
 #partyHome:not([hidden]) {
+  padding-inline: .875rem;
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
