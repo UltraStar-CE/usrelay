@@ -1,12 +1,16 @@
 export function createPartyAudience({panel, send}) {
   const document = panel.ownerDocument;
   let snapshot, sequence = Date.now() * 1000, timer, title;
+  const medals = ['Gold','Silver','Bronze'];
+  let countdown, deadline, pending;
   const titles = {
     vote:'Audience Choice', tap:'Rapid Tap', reaction:'Cheer for a singer',
     challenge:'Vote to hide lyrics for the next phrase', cheer:'Cheer for a team'
   };
   const reset = () => {
     clearTimeout(timer);
+    clearInterval(countdown);
+    pending = false;
     panel.replaceChildren();
     panel.hidden = true;
     delete panel.dataset.kind;
@@ -14,6 +18,20 @@ export function createPartyAudience({panel, send}) {
     title = null;
   };
   const updateButtons = () => {
+    if (snapshot.awards) {
+      const {awards,targets,suspended,voted} = snapshot;
+      const seconds = Math.max(0, Math.ceil((deadline - performance.now()) / 1000));
+      const prompt = suspended ? 'Reconnecting' : pending ? 'Saving' :
+        voted ? 'Awards saved' : 'Choose ' + medals[awards.length];
+      title.textContent = prompt + ' · ' + seconds + 's';
+      for (const button of panel.children) {
+        if (button.type !== 'button') continue;
+        const rank = awards.indexOf(button.awardTarget);
+        button.textContent = (rank < 0 ? '' : medals[rank] + ' · ') + targets[button.awardTarget];
+        button.disabled = Boolean(suspended || voted || pending || rank >= 0);
+      }
+      return;
+    }
     title.textContent = snapshot.voted ? 'Vote recorded' : titles[snapshot.kind];
     for (const button of panel.children) {
       if (button.type !== 'button') continue;
@@ -30,6 +48,8 @@ export function createPartyAudience({panel, send}) {
       if (!message.id || message.id === snapshot?.id) reset();
       return;
     }
+    deadline = performance.now() + message.remainingMs;
+    pending = false;
     if (snapshot?.id === message.id) {
       snapshot = message;
       updateButtons();
@@ -42,6 +62,7 @@ export function createPartyAudience({panel, send}) {
     panel.dataset.kind = message.kind;
     title = document.createElement('h3');
     panel.append(title);
+    if (message.awards) countdown = setInterval(updateButtons,1000);
     message.targets.forEach((label, target) => {
       const choices = ['reaction', 'cheer'].includes(message.kind) ?
         [['heart','♥','Heart'], ['thumb','👍','Thumbs up'], ['clap','👏','Clap']] : [['', '']];
@@ -51,9 +72,16 @@ export function createPartyAudience({panel, send}) {
         button.textContent = icon ? `${label} ${icon}` : label;
         if (description) button.setAttribute('aria-label', `${description} for ${label}`);
         if (message.kind === 'tap') button.style.minHeight = '3rem';
+        button.awardTarget = target;
         button.onclick = () => {
+          if (button.disabled) return;
           if (snapshot?.id !== message.id || snapshot.suspended || snapshot.voted) return;
-          send({type:'party.audience.action', id:message.id, target, reaction, sequence:++sequence});
+          if (snapshot.awards) {
+            pending = true;
+            updateButtons();
+          }
+          if (send({type:'party.audience.action', id:message.id, target, reaction, sequence:++sequence}) === false)
+            suspend();
         };
         panel.append(button);
       }
@@ -64,7 +92,7 @@ export function createPartyAudience({panel, send}) {
   };
   return {reset, suspend, handle(message) {
     if (message.type === 'party.audience.ack') {
-      if (snapshot?.id === message.id && message.accepted &&
+      if (snapshot?.id === message.id && !snapshot.awards && message.accepted &&
           ['vote', 'challenge'].includes(snapshot.kind)) {
         snapshot = {...snapshot,voted:true};
         updateButtons();

@@ -129,3 +129,48 @@ test('phone cheer buttons expose team and reaction and send repeated taps', () =
     ui.reset();
   }
 });
+
+test('medals are private and distinct, partial votes survive rejoin and timeout', () => {
+  let now = 0;
+  const a = new PartyAudience(() => now);
+  a.open({id:'m',kind:'vote',medals:true,targets:['A','B','C','D'],durationMs:30000},['one','two']);
+  const pick = (player,target,sequence) => a.act(player,{id:'m',target,sequence});
+  assert.equal(pick('performer',0,1),false);
+  assert.equal(pick('one',2,1),true);
+  assert.equal(pick('one',1,1),false);
+  assert.equal(pick('one',2,2),false);
+  assert.deepEqual(a.view('one').awards,[2]);
+  assert.deepEqual(a.view('two').awards,[]);
+  assert.equal(pick('one',1,3),true);
+  assert.equal(pick('one',3,4),true);
+  assert.equal(pick('one',0,5),false);
+  assert.equal(pick('two',0,1),true);
+  now = 30000;
+  assert.equal(pick('two',1,2),false);
+  assert.deepEqual(a.result(true).counts,[3,2,3,1]);
+  assert.equal(a.result(true).medalMax,6);
+});
+
+test('phone confirms each medal from private state and stops at silver for two teams', () => {
+  const panel = {ownerDocument:{createElement:()=>({})},dataset:{},children:[],
+    append(child){ this.children.push(child); },replaceChildren(){ this.children=[]; }};
+  const a = new PartyAudience();
+  a.open({id:'m',kind:'vote',medals:true,targets:['Blue','Red'],durationMs:30000},['one']);
+  const ui = createPartyAudience({panel,send:action=>a.act('one',action)});
+  try {
+    ui.handle(a.view('one'));
+    const [title,blue,red] = panel.children;
+    assert.match(title.textContent,/Choose Gold/);
+    red.onclick();
+    assert.equal(blue.disabled,true);
+    ui.handle(a.view('one'));
+    ui.handle({type:'party.audience.ack',id:'m',accepted:true});
+    assert.match(title.textContent,/Choose Silver/);
+    assert.equal(red.disabled,true);
+    assert.equal(blue.disabled,false);
+    blue.onclick();
+    ui.handle(a.view('one'));
+    assert.match(title.textContent,/Awards saved/);
+    assert.deepEqual(a.result().counts,[2,3]);
+  } finally { ui.reset(); }
+});

@@ -285,7 +285,12 @@ refill one tap per 125 ms. The relay batches reaction and cheer visuals over
 32 ms when possible.
 The relay closes on its deadline or on a matching native close and
 sends `closed: true`; phone windows clear without revealing other ballots.
-Audience Choice and Rapid Tap are separate results. The game decides whether
+Hosts may opt into ranked awards with `medals:true` on a vote. Each accepted
+tap assigns the next medal to a distinct target (3, 2, 1 points). A private
+state with ordered `awards` indices precedes each acknowledgement. Rejoins
+keep the same ballot. The result includes `medalMax` (three times the number
+of participating voters). Without this flag the original single vote remains.
+Hosts own standings and score weights. The game decides whether
 a challenge trigger reached the targeted lyric phrase in time. Host loss
 closes scored vote, tap and challenge windows. Reaction and cheer controls
 stay visible but suspended. An authenticated host resumes the same unexpired

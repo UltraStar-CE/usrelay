@@ -667,6 +667,10 @@ function handleHostAudience(room, msg) {
   if (hasReactionControls(audience.kind) && ['singing', 'paused'].includes(room.gameState?.state))
     audience.songSeq = room.gameState.songSeq;
   room.lastAudienceId = audience.id;
+  if (audience.medals && !spectators.length) {
+    closeAudience(room,true);
+    return;
+  }
   audience.timer = setTimeout(() => closeAudience(room,true), audience.remaining());
   audience.timer.unref?.();
   if (audience.kind === 'cheer') sendCheerResult(room);
@@ -2494,6 +2498,8 @@ async function handleClientMessage(conn, msg) {
     const audience = room.audience;
     if (!room.host || room.host.closed || player.conn !== conn || !audience || roomHostHeartbeatExpired(room)) return;
     const accepted = audience.act(player.playerId,msg);
+    if (audience.medals && msg.id === audience.id)
+      conn.sendJson({...audience.view(player.playerId),protocol:protocolVersion});
     if (audience.kind === 'vote' || audience.kind === 'challenge')
       conn.sendJson({type:'party.audience.ack',protocol:protocolVersion,id:msg.id,accepted});
     if (accepted && audience.kind === 'challenge') {
