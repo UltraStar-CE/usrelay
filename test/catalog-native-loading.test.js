@@ -52,6 +52,7 @@ test('catalog retries an authenticated room without discarding its current brows
   const calls = [], timers = new Map();
   const noop = () => {};
   const context = vm.createContext({state,peerMedia:{close(){},join(){}}, performance:{now:() => 100},
+    partyJokers:{reset:noop,suspend:noop,handle:noop},
     partyAudience:{suspend:() => calls.push('suspend'), reset:noop, handle:noop},
     partySeats:{reset:noop,handle:noop}, partyQuiz:{reset:noop,handle:noop},
     partyFormation:{reset:noop,clearLobby:noop,handle:noop}, apiRequests:{disconnect:noop},

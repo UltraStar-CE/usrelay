@@ -8,7 +8,7 @@ function fixture(){
  const state={roomId:'room',playerId:'phone',playerToken:'secret',slot:2,maxPhoneMicSlots:12,rawPcmV1:true,audioInput:input,
   ws:{readyState:1,close:()=>calls.push('close-socket')},pendingCommands:new Map(),clientHeartbeatTimer:99};
  const noop=()=>{};
- const context=vm.createContext({state,peerMedia:{close(){},join(){}},$:()=>notice,WebSocket:{OPEN:1,CLOSED:3,CLOSING:2},
+ const context=vm.createContext({state,partyJokers:{reset:noop,suspend:noop,handle:noop},peerMedia:{close(){},join(){}},$:()=>notice,WebSocket:{OPEN:1,CLOSED:3,CLOSING:2},
   digitalCalibration:{cancel:()=>calls.push('cancel-calibration')},closeP2p:()=>calls.push('close-p2p'),
   apiRequests:{disconnect:()=>calls.push('cancel-requests')},stopDeviceMusic:()=>calls.push('stop-playback'),
   resetClockSync:noop,resetSongMediaClock:noop,clearPitchQueue:noop,updateGameStateView:noop,renderSongSelectState:noop,

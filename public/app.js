@@ -4,6 +4,7 @@ import {createMicGestures} from './mic-gestures.js';
 import {createSongWishes} from './song-wishes.js';
 import {createPerformanceRequests} from './performance-requests.js';
 import {createPartySeats} from './party-seats.js';
+import {createPartyJokers} from './party-jokers.js';
 import {createPartyAudience} from './party-audience.js';
 import {createPartyQuiz} from './party-quiz.js';
 import {createPartyFormation} from './party-formation.js';
@@ -1478,6 +1479,7 @@ function reconnectRelay() {
 function waitForGameReconnect() {
   if (state.hostRecovering || !state.roomId || !state.playerId) return;
   state.hostRecovering = true;
+  partyJokers.suspend();
   state.partyAudience?.suspend();
   digitalCalibration.cancel(true);
   closeP2p(false);
@@ -1515,6 +1517,7 @@ function resumeAfterGameReconnect() {
 function leaveClosedRoom(reason = 'Room closed') {
   cancelRelayRecovery();
   state.partySeats?.reset();
+  partyJokers.reset();
   state.partyAudience?.reset();
   state.partyFormation?.reset();
   state.partyQuiz?.reset();
@@ -1568,6 +1571,7 @@ function leaveJoinedRoom() {
 
 function showJoinScreenForRoomChange() {
   cancelRelayRecovery();
+  partyJokers.reset();
   state.partyAudience?.reset();
   state.partyQuiz?.reset();
   state.partyFormation?.reset();
@@ -5834,7 +5838,10 @@ state.partyQuiz = createPartyQuiz({panel:document.getElementById('partyQuiz'), s
 state.partyFormation = createPartyFormation({panel:document.getElementById('partyFormation'),
   identity:()=>state, send:sendRelay, canUseMic:!radioView});
 
+const partyJokers = createPartyJokers(document.getElementById('partyJokers'), sendControl);
+
 async function handleMessage(message) {
+  partyJokers.handle(message);
   if (message.purpose === 'media' && String(message.type).startsWith('p2p.'))
     return peerMedia.receive(message);
   if (state.partyAudience?.handle(message)) return;

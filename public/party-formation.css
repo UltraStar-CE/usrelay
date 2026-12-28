@@ -1,3 +1,7 @@
+#partyJokers:not([hidden]) { display:flex; flex-wrap:wrap; gap:.5rem; padding:.75rem; }
+#partyJokers .joker-action { background:var(--accent); color:var(--on-accent); }
+#partyJokers strong { width:100%; overflow-wrap:anywhere; }
+#partyJokers button { flex:1 1 8rem; min-height:48px; overflow-wrap:anywhere; }
 #partyAudience[data-kind="vote"]:not([hidden]) {
   display: grid;
   gap: .6rem;
