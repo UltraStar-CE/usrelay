@@ -31,9 +31,14 @@ export function createPartyJokers(panel, sendControl) {
       case 'game.state':
         game(message);
         break;
-      case 'song.select.state':
-        snapshot = message.screenActive && message.apiCapabilities?.includes('song.joker') ? message : null;
+      case 'song.select.state': {
+        // Live messages can be deltas. Keep only the fields this panel uses,
+        // never the full song library that can accompany a selection.
+        const {screenActive, apiCapabilities, jokers, currentSong} = {...snapshot, ...message};
+        snapshot = screenActive && apiCapabilities?.includes('song.joker')
+          ? {screenActive, apiCapabilities, jokers, currentSong} : null;
         break;
+      }
       case 'host.disconnected':
         return suspend();
       default:
