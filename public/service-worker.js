@@ -98,12 +98,17 @@ async function routeMedia(request, clientId, media) {
         stop('fallback');
         const start = (media.request.rangeStart || 0) + received;
         const end = start + meta.contentLength - received - 1;
-        const fallbackHeaders = new Headers(request.headers);
-        fallbackHeaders.set('Range', 'bytes=' + start + '-' + end);
-        const response = await fetch(request, {headers:fallbackHeaders});
+        // An audio element uses no-cors. Rebuilding that request with new headers
+        // strips Range in Chromium, so resume with a fresh same-origin GET.
+        const response = await fetch(request.url, {
+          mode:'same-origin', credentials:request.credentials, signal:request.signal,
+          cache:'no-store', headers:{Range:'bytes=' + start + '-' + end}
+        });
         const total = meta.contentRange?.split('/')[1] || meta.contentLength;
-        if (response.status !== 206 || response.headers.get('Content-Range') !== 'bytes ' + start + '-' + end + '/' + total)
+        if (response.status !== 206 || response.headers.get('Content-Range') !== 'bytes ' + start + '-' + end + '/' + total) {
+          await response.body?.cancel();
           throw new Error('Media range changed');
+        }
         reader = response.body.getReader();
       }
       const part = await reader.read();
