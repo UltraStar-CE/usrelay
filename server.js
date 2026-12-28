@@ -659,6 +659,7 @@ function handleHostAudience(room, msg) {
   const audience = new PartyAudience(() => performance.now());
   const performing = Array.isArray(msg.performing) ? new Set(msg.performing) : new Set();
   const spectators = [...room.players.values()].filter(player => hasReactionControls(msg.kind) ? canReact(player) :
+    (msg.kind !== 'vote' || canReact(player)) &&
     !performing.has(player.playerId) && (player.role === 'spectator' || !(player.slot > 0) ||
       room.formation?.members.get(player.playerId)?.spectator)).map(player => player.playerId);
   if (!audience.open(msg,spectators)) return;
@@ -667,7 +668,7 @@ function handleHostAudience(room, msg) {
   if (hasReactionControls(audience.kind) && ['singing', 'paused'].includes(room.gameState?.state))
     audience.songSeq = room.gameState.songSeq;
   room.lastAudienceId = audience.id;
-  if (audience.medals && !spectators.length) {
+  if (audience.kind === 'vote' && !spectators.length) {
     closeAudience(room,true);
     return;
   }
@@ -2502,6 +2503,10 @@ async function handleClientMessage(conn, msg) {
       conn.sendJson({...audience.view(player.playerId),protocol:protocolVersion});
     if (audience.kind === 'vote' || audience.kind === 'challenge')
       conn.sendJson({type:'party.audience.ack',protocol:protocolVersion,id:msg.id,accepted});
+    if (accepted && audience.allVotesIn()) {
+      closeAudience(room,true);
+      return;
+    }
     if (accepted && audience.kind === 'challenge') {
       // Relay the trigger promptly. The game accepts it only before the
       // targeted phrase begins, even if a batch would arrive afterward.

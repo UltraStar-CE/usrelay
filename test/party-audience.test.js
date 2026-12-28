@@ -151,7 +151,7 @@ test('medals are private and distinct, partial votes survive rejoin and timeout'
   assert.equal(a.result(true).medalMax,6);
 });
 
-test('phone confirms each medal from private state and stops at silver for two teams', () => {
+test('phone confirms each medal from private state and stops at gold for two teams', () => {
   const panel = {ownerDocument:{createElement:()=>({})},dataset:{},children:[],
     append(child){ this.children.push(child); },replaceChildren(){ this.children=[]; }};
   const a = new PartyAudience();
@@ -165,12 +165,15 @@ test('phone confirms each medal from private state and stops at silver for two t
     assert.equal(blue.disabled,true);
     ui.handle(a.view('one'));
     ui.handle({type:'party.audience.ack',id:'m',accepted:true});
-    assert.match(title.textContent,/Choose Silver/);
     assert.equal(red.disabled,true);
-    assert.equal(blue.disabled,false);
-    blue.onclick();
-    ui.handle(a.view('one'));
+    assert.equal(blue.disabled,true);
+    assert.equal(a.act('one',{id:'m',target:0,sequence:Number.MAX_SAFE_INTEGER}),false);
     assert.match(title.textContent,/Awards saved/);
-    assert.deepEqual(a.result().counts,[2,3]);
+    assert.deepEqual(a.result().counts,[0,3]);
+
+    ui.handle({type:'party.audience.state',id:'single',kind:'vote',targets:['Blue','Red'],eligible:true,remainingMs:30000});
+    assert.match(panel.children[0].textContent,/Gold.*30s/);
+    ui.handle({type:'party.audience.ack',id:'single',accepted:true});
+    assert.match(panel.children[0].textContent,/Vote recorded.*30s/);
   } finally { ui.reset(); }
 });
