@@ -4,7 +4,7 @@ import vm from 'node:vm';
 import {readFileSync} from 'node:fs';
 import {createPeerMedia} from '../public/peer-media.js';
 
-function setup(t, respond) {
+function setup(t, respond, relay) {
   const handlers = {}, events = {}, controller = {postMessage() {}}, relayed = [], sent = [], badge = {dataset:{}};
   const worker = {controller, addEventListener(name, fn) {handlers[name] = fn;}};
   const page = {postMessage(data, ports) {handlers.message({data, ports, source:controller});}};
@@ -13,8 +13,9 @@ function setup(t, respond) {
   vm.runInNewContext(readFileSync(new URL('../public/service-worker.js', import.meta.url),'utf8'), {
     self, setTimeout, clearTimeout, MessageChannel, Headers, URL, Response, ReadableStream,
     fetch(request, init) {
-      const range = (init?.headers || request.headers).get('range');
+      const range = new Headers(init?.headers || request.headers).get('range');
       relayed.push(range);
+      if (relay) return relay(request,init);
       return range === 'bytes=5-7' ? new Response('fgh',{status:206,headers:{'Content-Range':'bytes 5-7/8'}})
         : new Response('relay');
     }
@@ -41,9 +42,9 @@ function setup(t, respond) {
   const media = createPeerMedia(()=>true, badge, worker);
   t.after(() => {media.close(); globalThis.RTCPeerConnection = old;});
   media.join({roomId:'abc',p2p:{peerMediaV1:true}});
-  function get(path, headers={}, query="") {
+  function get(path, headers={}, query="", options={}) {
     let result;
-    const request = new Request('https://test.invalid/api/' + path + '?roomId=abc&songId=0'+query,{headers});
+    const request = new Request('https://test.invalid/api/' + path + '?roomId=abc&songId=0'+query,{...options,headers});
     events.fetch({clientId:'client', request, respondWith(p){result=p;}});
     return result;
   }
@@ -88,6 +89,39 @@ test('a failed peer resumes the exact unconsumed range via HTTP', async t => {
   assert.equal(await response.text(),'cdefgh');
   assert.deepEqual(h.relayed,['bytes=5-7']);
   assert.equal(h.badge.dataset.route,'Relay');
+});
+
+test('no-cors audio resumes from a URL with the same song, credentials and missing range', async t => {
+  const query = '&audioSource=instrumental&songSeq=4';
+  const h = setup(t, (req,reply,dc) => {
+    reply('meta',{statusCode:200,contentType:'audio/ogg',contentLength:8});
+    reply('chunk',{data:btoa('abcde')});
+    dc.onclose();
+  }, (url,init) => {
+    assert.equal(url, 'https://test.invalid/api/game-audio.ogg?roomId=abc&songId=0' + query);
+    const retry = new Request(url,init);
+    assert.equal(retry.mode, 'same-origin');
+    assert.equal(retry.credentials, 'include');
+    assert.equal(retry.cache, 'no-store');
+    assert.equal(retry.headers.get('range'), 'bytes=5-7');
+    assert.ok(init.signal instanceof AbortSignal);
+    return new Response('fgh',{status:206,headers:{'Content-Range':'bytes 5-7/8'}});
+  });
+  const response = await h.get('game-audio.ogg',{},query,{mode:'no-cors',credentials:'include'});
+  assert.equal(await response.text(),'abcdefgh');
+  assert.deepEqual(h.relayed,['bytes=5-7']);
+});
+
+test('a relay that ignores the resume range is cancelled instead of appending the whole song', async t => {
+  let cancelled = false;
+  const h = setup(t, (req,reply,dc) => {
+    reply('meta',{statusCode:200,contentType:'audio/ogg',contentLength:8});
+    reply('chunk',{data:btoa('abcde')});
+    dc.onclose();
+  }, () => new Response(new ReadableStream({cancel() {cancelled = true;}})));
+  const response = await h.get('song-preview.ogg');
+  await assert.rejects(response.text(), /Media range changed/);
+  assert.equal(cancelled,true);
 });
 
 test('old hosts use the original relay request and the badge clears on leave', async t => {
