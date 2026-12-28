@@ -439,6 +439,16 @@ function updateMediaAccess(room) {
   }
 }
 
+function microphoneCapabilities(room) {
+  return {
+    rawPcmV1: room.capabilities.includes('rawPcmV1'),
+    pitchDebugV1: room.capabilities.includes('pitchDebugV1'),
+    audioCalibrationV1: room.capabilities.includes('audioCalibrationV1'),
+    captureTimestampsV1: room.capabilities.includes('captureTimestampsV1'),
+    phoneThresholdV1: room.capabilities.includes('phoneThresholdV1')
+  };
+}
+
 function publicP2pConfig(room) {
   return {
     enabled: Boolean(room?.capabilities?.includes('p2pDataChannel')),
@@ -737,12 +747,13 @@ function resumeRoom(hostConn, hello, webApp, companionViews) {
     room.host.close();
   }
   attachHostToRoom(hostConn, room, hostToken);
-  // Legacy resumes inherit transport settings, but wide slots need a fresh opt-in.
+  // Wide slots and private pitch diagnostics require a fresh host opt-in.
   room.capabilities = Array.isArray(hello.capabilities) ? hello.capabilities
-    : room.capabilities.filter(capability => capability !== 'wideMicSlotsV1');
+    : room.capabilities.filter(capability => !['wideMicSlotsV1','pitchDebugV1'].includes(capability));
   const slotLimit = phoneMicSlotLimit(room);
   const releasedPlayers = [];
   for (const player of room.players.values()) {
+    if (player.conn) player.conn.pitchDebugSlot = 0;
     if (player.slot > slotLimit) {
       markSlotSwitch(player, 0);
       player.slot = 0;
@@ -787,6 +798,7 @@ function resumeRoom(hostConn, hello, webApp, companionViews) {
   for (const player of releasedPlayers) player.conn?.sendJson(playerAssignedMessage(room, player));
   broadcastPlayers(room, {type:'host.resumed',protocol:protocolVersion,p2p:publicP2pConfig(room),
     roomId:room.roomId,displayCode:room.displayCode,managedCompanionRolesV1:managedCompanionRoles(room),
+    ...microphoneCapabilities(room),
     maxPhoneMicSlots:slotLimit});
   if (room.formation) broadcastFormation(room);
   updateRoomGameState(room, {broadcast:true});
@@ -1071,6 +1083,7 @@ function mergeHostPlayersWithRoomSlots(room, hostPlayers) {
 
 function removePlayerFromRoom(room, target, reason) {
   if (!room || !target || !room.players.has(target.playerId)) return false;
+  stopPitchDebug(target);
   if (target.resumeTimer) clearTimeout(target.resumeTimer);
   target.resumeTimer = null;
   room.players.delete(target.playerId);
@@ -1114,6 +1127,7 @@ function slotSwitchRateLimited(player, requestedSlot) {
 
 function markSlotSwitch(player, requestedSlot) {
   if (player && Number(player.slot || 0) !== Number(requestedSlot || 0)) {
+    stopPitchDebug(player);
     player.lastSlotSwitchMs = Date.now();
   }
 }
@@ -1608,6 +1622,42 @@ function handlePreviewHostMessage(room, msg) {
   return false;
 }
 
+function canDebugPitch(room, player) {
+  return room.capabilities.includes('pitchDebugV1') && isLivePlayer(player) &&
+    !player.conn.closing && player.companionView === 'full' &&
+    player.slot > 0 && player.slot <= room.maxPlayers && !slotTaken(room, player.slot, player);
+}
+
+function setPitchDebug(player, enabled) {
+  const {conn, playerId, slot} = player;
+  const {host, roomId} = conn.room;
+  const sent = host?.sendJson({type:'audio.pitch.debug', protocol:protocolVersion, roomId,
+    playerId, slot, enabled});
+  conn.pitchDebugSlot = enabled && sent !== false ? slot : 0;
+}
+
+function stopPitchDebug(player) {
+  if (player.conn?.pitchDebugSlot) setPitchDebug(player, false);
+}
+
+function deliverPitchResult(room, msg) {
+  const {playerId,slot,count,gate,threshold,measureBoost,valid,toneAbs,recoverableTone,
+    aboveHalf,peak,hash,tail,beat,seq,timed} = msg;
+  const player = room.players.get(playerId);
+  if (!canDebugPitch(room, player) || player.slot !== slot || player.conn.pitchDebugSlot !== slot) return;
+  const integer = (value, min, max) => Number.isInteger(value) && value >= min && value <= max;
+  if (![2048,4096].includes(count) || !integer(gate, 0, 3) ||
+      !Number.isFinite(threshold) || threshold < 0 || threshold > 1 ||
+      typeof measureBoost !== 'boolean' || typeof valid !== 'boolean' || typeof aboveHalf !== 'boolean' ||
+      !integer(toneAbs, -1, 48) || !integer(recoverableTone, -1, 11) || !integer(peak, 0, 32768) ||
+      !integer(hash, 0, 0xffffffff) || !integer(tail, 0, 0xffffffff) ||
+      !Number.isSafeInteger(beat) || !Number.isSafeInteger(seq) || seq <= 0 ||
+      typeof timed !== 'boolean') return;
+  // Never replay results or forward unrelated fields such as microphone samples.
+  player.conn.sendJson({type:'audio.pitch.result', protocol:protocolVersion, playerId,slot,count,gate,
+    threshold,measureBoost,valid,toneAbs,recoverableTone,aboveHalf,peak,hash,tail,beat,seq,timed});
+}
+
 function handleHostMessage(conn, msg) {
   if (msg.protocol !== protocolVersion && msg.type !== 'host.hello') {
     conn.sendJson({ type: 'error', protocol: protocolVersion, code: 'protocol.unsupported' });
@@ -1820,7 +1870,10 @@ function handleHostMessage(conn, msg) {
         const occupied = [...room.players.values()].find((candidate) =>
           requestedSlot > 0 && candidate.playerId !== player.playerId && Number(candidate.slot) === requestedSlot
         );
-        if (!occupied) player.slot = requestedSlot;
+        if (!occupied) {
+          if (player.slot !== requestedSlot) stopPitchDebug(player);
+          player.slot = requestedSlot;
+        }
       }
       const assigned = playerAssignedMessage(room, player);
       player.conn?.sendJson(assigned);
@@ -1832,6 +1885,11 @@ function handleHostMessage(conn, msg) {
 
   if (msg.type === 'ack' && msg.playerId) {
     room.players.get(msg.playerId)?.conn?.sendJson({ ...msg, protocol: protocolVersion });
+    return;
+  }
+
+  if (msg.type === 'audio.pitch.result') {
+    if (conn === room.host) deliverPitchResult(room, msg);
     return;
   }
 
@@ -2037,6 +2095,7 @@ function handleClientJoin(conn, msg) {
     if (resumed.resumeTimer) clearTimeout(resumed.resumeTimer);
     resumed.resumeTimer = null;
     if (resumed.conn && resumed.conn !== conn && !resumed.conn.closed) {
+      stopPitchDebug(resumed);
       resumed.conn.player = null;
       resumed.conn.close();
     }
@@ -2084,10 +2143,7 @@ function handleClientJoin(conn, msg) {
       quizActive: Boolean(room.quiz?.phase),
       webApp: room.webApp || 'default',
       companionViews: views,
-      rawPcmV1: room.capabilities.includes('rawPcmV1'),
-      audioCalibrationV1: room.capabilities.includes('audioCalibrationV1'),
-      captureTimestampsV1: room.capabilities.includes('captureTimestampsV1'),
-      phoneThresholdV1: room.capabilities.includes('phoneThresholdV1'),
+      ...microphoneCapabilities(room),
       p2p: publicP2pConfig(room),
       resumed: true
     });
@@ -2167,10 +2223,7 @@ function handleClientJoin(conn, msg) {
     gameState: room.gameState,
     webApp: room.webApp || 'default',
     companionViews: views,
-    rawPcmV1: room.capabilities.includes('rawPcmV1'),
-    audioCalibrationV1: room.capabilities.includes('audioCalibrationV1'),
-    captureTimestampsV1: room.capabilities.includes('captureTimestampsV1'),
-    phoneThresholdV1: room.capabilities.includes('phoneThresholdV1'),
+    ...microphoneCapabilities(room),
     p2p: publicP2pConfig(room)
   });
   updateReactionEligibility(room, player);
@@ -2574,6 +2627,15 @@ async function handleClientMessage(conn, msg) {
     player.lastHeartbeatMs = player.lastSeenMs;
     conn.sendJson({type:'client.heartbeat.ack', protocol:protocolVersion,
       clientSendUs:Number.isFinite(msg.clientSendUs) ? msg.clientSendUs : null});
+    return;
+  }
+
+  if (msg.type === 'audio.pitch.debug') {
+    if (!room.host || room.host.closed || !canDebugPitch(room, player) || typeof msg.enabled !== 'boolean') {
+      conn.sendJson({type:'error', protocol:protocolVersion, code:'pitch.debug_unavailable'});
+      return;
+    }
+    setPitchDebug(player, msg.enabled);
     return;
   }
 
@@ -3335,6 +3397,7 @@ class WebSocketConnection {
         log('player.stale_connection_closed', { roomId: room.roomId, playerId: player.playerId });
         return;
       }
+      stopPitchDebug(player);
       player.conn = null;
       room.host?.sendJson({
         type: 'player.disconnected',
@@ -3375,6 +3438,7 @@ function contentType(filePath) {
   return {
     '.html': 'text/html; charset=utf-8',
     '.js': 'text/javascript; charset=utf-8',
+    '.mjs': 'text/javascript; charset=utf-8',
     '.css': 'text/css; charset=utf-8',
     '.json': 'application/json; charset=utf-8',
     '.webmanifest': 'application/manifest+json; charset=utf-8',

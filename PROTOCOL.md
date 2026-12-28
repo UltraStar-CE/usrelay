@@ -126,6 +126,32 @@ sequence numbers suppress duplicates and loss resumes fallback. Neither an
 open signaling socket nor a local WebRTC connection alone proves delivery.
 The native game remains responsible for pitch, scoring and timing.
 
+### Phone pitch and comparison
+
+When a game lacks `rawPcmV1`, the full client runs CAMDF on the same mono
+48 kHz signed 16-bit stream. Each `pitch.batch` with `camdfV1: true` contains
+compact rows `[offsetUs, cents, rmsTenthsDb, 255, voiced, shortCents]`.
+Offsets from `baseSongTimeUs` identify window centres in song time. The two
+pitch values are from 4096 and 2048 samples centred together every 10 ms.
+Zero cents means unvoiced for that window. Older receivers can read the first
+five fields. Losing a direct connection still falls back to relayed PCM when
+the game supports PCM.
+
+For live diagnostics, open the full client with `?view=full&pitchDebug=1`.
+When the host advertises `pitchDebugV1`, an assigned microphone may send
+`audio.pitch.debug` with boolean `enabled`. The relay supplies player and slot.
+The game sends `audio.pitch.result` only for that microphone. The relay never
+broadcasts or replays results. Reassignment and reconnect require new opt-in.
+
+Each result includes slot, playerId, per-slot seq, beat, count, timed, gate,
+threshold, measureBoost, toneAbs, valid, recoverableTone, aboveHalf and peak.
+For each window, hash and tail start at zero and accumulate the unsigned
+16-bit sample patterns in order, multiplying the previous accumulator by 31
+and 65599 respectively before adding each sample, modulo 2^32. The worker
+searches about 5.46 seconds of in-memory audio, reconstructs the packet gate
+and compares decisions. It reports unmatched windows and sequence gaps
+separately. No second microphone stream or debug recording is created.
+
 ## Scope of follow-up integrations
 
 ### Phone team formation
