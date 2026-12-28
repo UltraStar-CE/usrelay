@@ -17,6 +17,7 @@ test('joining or resuming consumes the current game snapshot before rendering',a
     window:{setTimeout:noop,location:{replace:url=>redirected.push(url)}}});
   const start=app.indexOf("  if (message.type === 'client.joined') {");
   const end=app.indexOf("  if (message.type === 'host.disconnected')",start);
+  vm.runInContext(app.slice(app.indexOf('function setMicrophoneCapabilities('), app.indexOf('function pitchDebugStatus(')),context);
   vm.runInContext('async function join(message){'+app.slice(start,end)+'}',context);
   for(const resumed of [false,true]) {
     state.gameState='waiting';

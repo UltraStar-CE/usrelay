@@ -16,7 +16,7 @@ test('a suspended browser audio context cannot block the microphone permission r
     navigator:{mediaDevices:{async getUserMedia(){requests++;throw Error('Permission denied');}}},
     micButton:{disabled:false},micStatus:{textContent:''},sampleRateValue:{textContent:''},
     resetMicBoostCapture(){},renderMicEntryFlow(){}});
-  vm.runInContext(app.slice(app.indexOf('function resumeMicAudio('),app.indexOf('const pitchVoteWindowUs')),context);
+  vm.runInContext(app.slice(app.indexOf('function resumeMicAudio('),app.indexOf('const pitchUiUpdateMs')),context);
   await context.startMic();
   assert.equal(requests,1);
   assert.equal(closed,1);
@@ -50,7 +50,7 @@ test('leaving during worklet loading cannot revive capture after Stop audio', as
     pitchReportedInputLatencyMaxUs:100000});
   vm.runInContext(app.slice(app.indexOf('async function stopMic()'),app.indexOf('function startCalibrationWave')),context);
   vm.runInContext(app.slice(app.indexOf('function nativeAudioActive()'),app.indexOf('async function stopMic()')),context);
-  vm.runInContext(app.slice(app.indexOf('function resumeMicAudio('),app.indexOf('const pitchVoteWindowUs')),context);
+  vm.runInContext(app.slice(app.indexOf('function resumeMicAudio('),app.indexOf('const pitchUiUpdateMs')),context);
   const starting=context.startMic();
   await loading;
   await context.stopMic();
