@@ -31,12 +31,21 @@ export class PartyAudience {
 
   remaining() { return Math.max(0, this.end - this.now()); }
 
+  medalCount() { return this.targets.length === 2 ? 1 : Math.min(3,this.targets.length); }
+
+  allVotesIn() {
+    if (this.kind !== 'vote' || !this.spectators.size) return false;
+    if (!this.medals) return this.last.size === this.spectators.size;
+    return this.medals.size === this.spectators.size &&
+      [...this.medals.values()].every(picks => picks.length === this.medalCount());
+  }
+
   view(playerId) {
     return {type:'party.audience.state', id:this.id, kind:this.kind, targets:this.targets,
       remainingMs:this.remaining(), eligible:this.spectators.has(playerId),
       ...(this.suspended && {suspended:true}),
       ...(this.medals && {awards:[...(this.medals.get(playerId) || [])]}),
-      voted:this.medals ? this.medals.get(playerId)?.length === Math.min(3,this.targets.length) :
+      voted:this.medals ? this.medals.get(playerId)?.length === this.medalCount() :
         ['vote', 'challenge'].includes(this.kind) && this.last.has(playerId)};
   }
 
@@ -64,7 +73,7 @@ export class PartyAudience {
     this.requests.set(playerId, sequence);
     if (this.medals) {
       const picks = this.medals.get(playerId) || [];
-      if (picks.length >= 3 || picks.includes(target)) return false;
+      if (picks.length >= this.medalCount() || picks.includes(target)) return false;
       this.counts[target] += 3 - picks.length;
       picks.push(target);
       this.medals.set(playerId,picks);

@@ -284,9 +284,14 @@ Ordinary reactions accept short bursts of up to five taps per participant and
 refill one tap per 125 ms. The relay batches reaction and cheer visuals over
 32 ms when possible.
 The relay closes on its deadline or on a matching native close and
-sends `closed: true`; phone windows clear without revealing other ballots.
+sends `closed: true`. Votes also close as soon as every eligible spectator has
+completed a ballot, or immediately if no one is eligible. Only spectators
+connected when voting opens are eligible. If they disconnect during the
+vote, their place is reserved until the deadline. Phones show a countdown for
+votes, taps and challenges and clear without revealing other ballots.
 Hosts may opt into ranked awards with `medals:true` on a vote. Each accepted
-tap assigns the next medal to a distinct target (3, 2, 1 points). A private
+tap assigns the next medal to a distinct target (3, 2, 1 points). With two
+teams only gold is awarded, even if the host requests medals. A private
 state with ordered `awards` indices precedes each acknowledgement. Rejoins
 keep the same ballot. The result includes `medalMax` (three times the number
 of participating voters). Without this flag the original single vote remains.

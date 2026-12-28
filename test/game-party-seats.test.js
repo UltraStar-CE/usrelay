@@ -615,7 +615,10 @@ test('native audience windows authenticate ballots, retain reconnect votes and s
   const {client:second} = await phone(room,'Second');
   const state = {type:'party.audience.state',phase:'open',kind:'vote',targets:['Blue','Gold'],
     performing:[performer.playerId]};
-  host.send({...state,id:'vote-16',durationMs:750});
+  const {client:gone, identity:offline} = await phone(room,'Already gone');
+  gone.socket.close();
+  await host.read('player.disconnected', p => p.playerId === offline.playerId);
+  host.send({...state,id:'vote-16',durationMs:30000});
   const visible = await first.read('party.audience.state', m => m.id === 'vote-16');
   assert.equal(visible.eligible,true);
   assert.equal(visible.remainingMs > 0,true);
@@ -625,14 +628,14 @@ test('native audience windows authenticate ballots, retain reconnect votes and s
   await singer.read('party.audience.ack', m => !m.accepted);
   first.send(ballot);
   await first.read('party.audience.ack', m => m.accepted);
-  second.send({...ballot,target:1});
-  await second.read('party.audience.ack', m => m.accepted);
   const resumed = await open('client');
   resumed.send({type:'client.join',displayCode:room.displayCode,name:one.name,
     playerId:one.playerId,playerToken:one.playerToken});
   assert.equal((await resumed.read('party.audience.state', m => m.id === 'vote-16')).voted,true);
   resumed.send({...ballot,target:1,sequence:2});
   await resumed.read('party.audience.ack', m => !m.accepted);
+  second.send({...ballot,target:1});
+  await second.read('party.audience.ack', m => m.accepted);
   const sealed = await host.read('party.audience.result', m => m.id === 'vote-16' && m.closed);
   assert.deepEqual(sealed.counts,[1,1]);
   assert.equal((await second.read('party.audience.state', m => m.id === 'vote-16' && !m.remainingMs)).remainingMs,0);
@@ -645,12 +648,23 @@ test('native audience windows authenticate ballots, retain reconnect votes and s
   host.send({...state,id:'medals',medals:true,durationMs:1200});
   await resumed.read('party.audience.state', m => m.id === 'medals' && m.eligible);
   resumed.send({...ballot,id:'medals',target:1,sequence:3});
-  await resumed.read('party.audience.state', m => m.awards?.[0] === 1);
-  resumed.send({...ballot,id:'medals',target:0,sequence:4});
   await resumed.read('party.audience.state', m => m.id === 'medals' && m.voted);
   const medals = await host.read('party.audience.result', m => m.id === 'medals' && m.closed);
-  assert.deepEqual(medals.counts,[2,3]);
+  assert.deepEqual(medals.counts,[0,3]);
   assert.equal(medals.medalMax,3);
+
+  host.send({...state,id:'ranked',targets:['A','B','C'],medals:true,durationMs:30000});
+  for (const voter of [resumed,second]) {
+    await voter.read('party.audience.state', m => m.id === 'ranked' && m.eligible);
+    for (let target=0; target<3; target++) {
+      voter.send({...ballot,id:'ranked',target,sequence:target+1});
+      const view = await voter.read('party.audience.state', m => m.id === 'ranked' && m.awards?.length === target+1);
+      assert.equal(view.voted,target === 2);
+    }
+  }
+  const ranked = await host.read('party.audience.result', m => m.id === 'ranked' && m.closed);
+  assert.deepEqual(ranked.counts,[6,4,2]);
+  assert.equal(ranked.medalMax,6);
 
   const empty = await createRoom();
   empty.host.send({...state,id:'vote-empty',durationMs:100});
