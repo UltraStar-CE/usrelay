@@ -6,10 +6,12 @@
 export class CaptureClock {
   #points = [];
   #fit = null;
+  #lastPacket = null;
 
   reset() {
     this.#points = [];
     this.#fit = null;
+    this.#lastPacket = null;
   }
 
   observe(audioMs, beforeMs, afterMs) {
@@ -69,12 +71,29 @@ export class CaptureClock {
   // their timestamps without treating message arrival itself as capture time.
   renderTimeNearRead(audioMs, readAudioMs, beforeMs, afterMs) {
     const fitted = this.renderTime(audioMs);
-    if (![audioMs,readAudioMs,beforeMs,afterMs].every(Number.isFinite) ||
-        afterMs < beforeMs || afterMs-beforeMs>2) return fitted;
-    const delta=audioMs-readAudioMs;
-    if (delta < -160 || delta > 16) return fitted;
-    const local=(beforeMs+afterMs)/2 + delta*(this.#fit?.rate ?? 1);
-    return fitted!==null && Math.abs(fitted-local)<=10 ? fitted : local;
+    const rate = this.#fit?.rate ?? 1;
+    const delta = audioMs - readAudioMs;
+    let target = fitted;
+    if ([audioMs, readAudioMs, beforeMs, afterMs].every(Number.isFinite) &&
+        afterMs >= beforeMs && afterMs - beforeMs <= 2 && delta >= -160 && delta <= 16) {
+      const local = (beforeMs + afterMs) / 2 + delta * rate;
+      if (fitted === null || Math.abs(fitted - local) > 10) target = local;
+    }
+    if (target === null) return null;
+
+    // AudioContext.currentTime advances in blocks. Re-anchoring every 480
+    // samples to a new clock read can even reverse two consecutive timestamps.
+    // Advance on the sample clock and gradually correct phase within the
+    // same 2% drift bounds as the fit. reset() clears this on discontinuities.
+    const last = this.#lastPacket;
+    if (last && audioMs > last.audioMs) {
+      const step = audioMs - last.audioMs;
+      const expected = last.clientMs + step * rate;
+      const correction = (target - expected) * (1 - Math.exp(-step / 500));
+      target = Math.max(last.clientMs + step * .98, Math.min(last.clientMs + step * 1.02, expected + correction));
+    }
+    this.#lastPacket = {audioMs, clientMs:target};
+    return target;
   }
 
   get estimate() {
