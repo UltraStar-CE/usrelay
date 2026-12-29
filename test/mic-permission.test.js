@@ -25,7 +25,7 @@ test('a suspended browser audio context cannot block the microphone permission r
 });
 
 
-test('leaving during worklet loading cannot revive capture after Stop audio', async()=>{
+test('leaving during worklet loading cannot revive capture after Stop audio', {timeout: 2000}, async()=>{
   let finishModule, moduleStarted, stopped=0, worklets=0;
   const loading=new Promise(resolve=>{moduleStarted=resolve;});
   const modulePromise=new Promise(resolve=>{finishModule=resolve;});
@@ -44,7 +44,7 @@ test('leaving during worklet loading cannot revive capture after Stop audio', as
       source:{connect(){return sink;}},stop(){stopped++;}}),
     $:()=>({value:'0'}),navigator:{mediaDevices:{}},micButton:{},micStatus:{},
     sampleRateValue:{},channelValue:{},processingValue:{},
-    digitalCalibration:{cancel(){}},clientNowUs:()=>0,
+    digitalCalibration:{cancel(){}},clientNowUs:()=>0,startP2p(){},
     NativePcmSender:class {},AudioWorkletNode:class {constructor(){worklets++;}},
     resetMicBoostCapture(){},renderMicEntryFlow(){},updateGameStateView(){},setActionLabel(){},clientLog(){},
     pitchReportedInputLatencyMaxUs:100000});
