@@ -44,7 +44,7 @@ const settingsKey = 'usdx.remote.settings.v1';
 const microphoneCalibrationKey = 'usdx.remote.microphoneCalibration.v1';
 const settingsVersion = 3;
 const tabKey = 'usdx.remote.tab.v1';
-const appVersion = 'v20261228-mic-windows';
+const appVersion = 'v20261229-mic-timing';
 const micBoostAdvice = createMicBoostAdvice();
 let micBoostScoreBaseline;
 const phoneThreshold = createMicThreshold();
@@ -237,7 +237,6 @@ const state = {
     preferTextLabels: false,
     playMusicOnDevice: false,
     targetDriftMs: 0,
-    micDelayMs: 0,
     settingsVersion
   },
   wakeLockHandle: null,
@@ -410,10 +409,6 @@ const targetDriftInput = $('targetDriftInput');
 const targetDriftMinusButton = $('targetDriftMinusButton');
 const targetDriftPlusButton = $('targetDriftPlusButton');
 const targetDriftValueLabel = $('targetDriftValueLabel');
-const micDelayInput = $('micDelayInput');
-const micDelayMinusButton = $('micDelayMinusButton');
-const micDelayPlusButton = $('micDelayPlusButton');
-const micDelayValueLabel = $('micDelayValueLabel');
 const controllerStatusLabel = $('controllerStatusLabel');
 const controllerRoleForm = $('controllerRoleForm');
 const releaseControllerButton = $('releaseControllerButton');
@@ -540,7 +535,6 @@ function loadSettings() {
         preferTextLabels: Boolean(saved.preferTextLabels),
         playMusicOnDevice: saved.playMusicOnDevice === true,
         targetDriftMs: clampDelayMs(saved.targetDriftMs),
-        micDelayMs: clampDelayMs(saved.micDelayMs ?? saved.playerDelayMs),
         settingsVersion
       });
     }
@@ -1113,8 +1107,6 @@ function renderSettings() {
   renderProfileControls();
   targetDriftInput.value = String(state.settings.targetDriftMs);
   targetDriftValueLabel.textContent = `${state.settings.targetDriftMs} ms`;
-  micDelayInput.value = String(state.settings.micDelayMs);
-  micDelayValueLabel.textContent = `${state.settings.micDelayMs} ms`;
   renderMicEntryFlow();
   if (state.settings.controlOnly && !state.audioContext) {
     micStatus.textContent = 'Control-only mode is enabled in Settings.';
@@ -1198,8 +1190,6 @@ function persistSettings() {
     settings: {
       settingsVersion,
       targetDriftMs: state.settings.targetDriftMs,
-      micDelayMs: state.settings.micDelayMs,
-      playerDelayMs: state.settings.micDelayMs,
       controlOnly: state.settings.controlOnly,
       playMusicOnDevice: state.settings.playMusicOnDevice,
       audio: {
@@ -5962,8 +5952,11 @@ async function handleMessage(message) {
     return;
   }
   if (message.type === 'audio.pitch.result' || message.type === 'audio.pitch.window') {
-    if (state.rawPcmV1 && message.slot === state.slot && message.playerId === state.playerId)
+    if (state.rawPcmV1 && message.slot === state.slot && message.playerId === state.playerId) {
+      if (pitchDebug && state.pitchWorker && !message.recheck && message.type === 'audio.pitch.result')
+        showPhoneTiming(message);
       state.pitchWorker?.postMessage(message);
+    }
     return;
   }
 
@@ -6550,9 +6543,7 @@ function connectAndJoin(displayCode, name, resume = null, useDefaultView = false
       preferredSlot: Number.isInteger(preferredSlot) && preferredSlot > 0 ? preferredSlot : undefined,
       settings: {
         settingsVersion,
-        targetDriftMs: state.settings.targetDriftMs,
-        micDelayMs: state.settings.micDelayMs,
-        playerDelayMs: state.settings.micDelayMs
+        targetDriftMs: state.settings.targetDriftMs
       }
     }));
   });
@@ -6898,7 +6889,34 @@ function pitchDebugStatus(text) {
   output.textContent = text;
 }
 
+let timingHistory;
+function showPhoneTiming(message) {
+  const el = $('timingDebugStatus');
+  el.hidden = !message;
+  const a = message?.alignment;
+  if (!a) {
+    timingHistory = null;
+    el.textContent = message ? 'Waiting for timestamped singing input.' : '';
+    return;
+  }
+  const key = [message.captureEpoch, a.base, a.limit].join('/');
+  if (timingHistory?.key !== key || a.phrases < timingHistory.phrases || message.beat < timingHistory.beat)
+    timingHistory = {key, values:[]};
+  if (a.phrases !== timingHistory.phrases || timingHistory.values.at(-1) !== a.base + a.shift)
+    timingHistory.values = [...timingHistory.values.slice(-7), a.base + a.shift];
+  timingHistory.phrases = a.phrases;
+  timingHistory.beat = message.beat;
+  el.textContent = [
+    `Mic timing  ${a.base + a.shift} ms${!a.phrases && a.confidence ? ' (provisional)' : ''}`,
+    timingHistory.values.join(' → ') + ' ms',
+    `Base ${a.base} · Change ${a.shift >= 0 ? '+' : ''}${a.shift} · Limit ±${a.limit} ms`,
+    `Extra wait ${a.wait} ms · Usable phrases ${a.phrases}`,
+    `Fit within ±60 ms  ${a.confidence}% · Rechecked ${a.reviewed ?? 0} beats`
+  ].join('\n');
+}
+
 function stopPitchWorker() {
+  if (pitchDebug) showPhoneTiming(null);
   state.pitchWorker?.terminate();
   state.pitchWorker = null;
   if (state.pitchSlot && state.pitchSlot === state.slot && state.rawPcmV1 && pitchDebug && state.pitchDebugV1)
@@ -7321,19 +7339,11 @@ function setTargetDriftMs(value) {
   updateDeviceMusicDiagnostics();
 }
 
-function setMicDelayMs(value) {
-  state.settings.micDelayMs = clampDelayMs(value);
-  persistSettings();
-}
 
 targetDriftInput.addEventListener('input', () => setTargetDriftMs(targetDriftInput.value));
 targetDriftInput.addEventListener('change', () => setTargetDriftMs(targetDriftInput.value));
 targetDriftMinusButton.addEventListener('click', () => setTargetDriftMs(state.settings.targetDriftMs - 10));
 targetDriftPlusButton.addEventListener('click', () => setTargetDriftMs(state.settings.targetDriftMs + 10));
-micDelayInput.addEventListener('input', () => setMicDelayMs(micDelayInput.value));
-micDelayInput.addEventListener('change', () => setMicDelayMs(micDelayInput.value));
-micDelayMinusButton.addEventListener('click', () => setMicDelayMs(state.settings.micDelayMs - 10));
-micDelayPlusButton.addEventListener('click', () => setMicDelayMs(state.settings.micDelayMs + 10));
 controllerRoleForm?.addEventListener('submit', (event) => {
   event.preventDefault();
   sendRoleMessage('player.requestController', {}, event.submitter);

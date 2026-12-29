@@ -453,6 +453,15 @@ details.remote-list > summary { cursor: pointer; padding: .5rem 0; font-weight: 
 .mic-stats > div { display: flex; align-items: baseline; gap: 6px; padding: 0; border: 0; }
 .mic-stats dt, .mic-stats dd { margin: 0; font-size: 14px; }
 #micStatus:empty { display: none; }
+#timingDebugStatus {
+  white-space: pre-line;
+  font-variant-numeric: tabular-nums;
+  padding: 10px 12px;
+  border: 1px solid currentColor;
+  border-radius: 10px;
+  line-height: 1.5;
+}
+#timingDebugStatus::first-line { font-size: 1rem; font-weight: 700; }
 #testAudioStatus { margin: 4px 0; font-size: 12px; color: #fcd34d; }
 
 #micPanel {
