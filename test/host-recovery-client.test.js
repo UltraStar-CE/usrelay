@@ -11,7 +11,7 @@ function fixture(){
  const context=vm.createContext({state,partyJokers:{reset:noop,suspend:noop,handle:noop},peerMedia:{close(){},join(){}},$:()=>notice,WebSocket:{OPEN:1,CLOSED:3,CLOSING:2},
   digitalCalibration:{cancel:()=>calls.push('cancel-calibration')},closeP2p:()=>calls.push('close-p2p'),
   apiRequests:{disconnect:()=>calls.push('cancel-requests')},stopDeviceMusic:()=>calls.push('stop-playback'),
-  resetClockSync:noop,resetSongMediaClock:noop,clearPitchQueue:noop,updateGameStateView:noop,renderSongSelectState:noop,
+  resetClockSync:noop,resetSongMediaClock:noop,resetPitchPlans:noop,updateGameStateView:noop,renderSongSelectState:noop,
   startP2p:()=>calls.push('start-p2p'),sendClockPing:noop,requestSongState:()=>calls.push('request-state'),
   ensureCatalogRequested:()=>calls.push('request-catalog'),persistSettings:noop,
   stopMic:()=>{calls.push('stop-capture');state.audioInput=null;},stopClientHeartbeat:noop,

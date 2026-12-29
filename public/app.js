@@ -44,7 +44,7 @@ const settingsKey = 'usdx.remote.settings.v1';
 const microphoneCalibrationKey = 'usdx.remote.microphoneCalibration.v1';
 const settingsVersion = 3;
 const tabKey = 'usdx.remote.tab.v1';
-const appVersion = 'v20261229-mic-timing';
+const appVersion = 'v20261229-direct-pitch';
 const micBoostAdvice = createMicBoostAdvice();
 let micBoostScoreBaseline;
 const phoneThreshold = createMicThreshold();
@@ -67,11 +67,7 @@ const deviceMusicClockJumpUs = 80_000;
 const deviceMusicDecoderTimeoutMs = 3500;
 const deviceMusicDecoderMaxRetries = 3;
 const clockSampleWindowSize = 9;
-const maxPitchQueueAgeSec = 4.0;
 const songMediaDiscontinuityThresholdSec = 0.25;
-const pitchWorkletTimestampMaxFutureUs = 50_000;
-const pitchWorkletTimestampMaxStaleUs = 500_000;
-const pitchReportedInputLatencyMaxUs = 250_000;
 const state = {
   radioView,
   ws: null,
@@ -205,25 +201,14 @@ const state = {
   lastClientHeartbeatAckMs: 0,
   audioContext: null,
   micBoostNode: null,
-  micInputLatencyUs: 0,
   micStream: null,
   audioInput: null,
   pitchWorker: null,
   audioSink: null,
-  pitchQueue: [],
-  pitchSeq: 0,
-  pitchLastDropped: 0,
-  pitchFramesCaptured: 0,
-  pitchFramesSent: 0,
-  pitchFramesDroppedStale: 0,
-  pitchLastFlushMs: 0,
-  pitchLastSentMs: 0,
-  pitchLastRelayFlushMs: 0,
   pitchLastStatusMs: 0,
   pitchLastUiMs: 0,
   searchRenderTimer: null,
   lastSearchRenderCostMs: 0,
-  pitchTimestampLagUs: null,
   settings: {
     noiseSuppression: false,
     echoCancellation: false,
@@ -1481,7 +1466,7 @@ function waitForGameReconnect() {
   state.currentSongMessage = state.currentLyricsMessage = null;
   resetClockSync();
   resetSongMediaClock();
-  clearPitchQueue('Microphone delivery paused while the game reconnects.');
+  resetPitchPlans();
   renderHostRecoveryNotice();
   updateGameStateView();
   renderSongSelectState();
@@ -1528,7 +1513,7 @@ function leaveClosedRoom(reason = 'Room closed') {
   state.mediaStartUs = 0;
   state.songDurationSec = null;
   resetSongMediaClock();
-  clearPitchQueue('Microphone queue reset: room disconnected.');
+  resetPitchPlans();
   state.currentSongMessage = null;
   state.lastGameStateSeq = 0;
   for (const pending of state.pendingCommands.values()) {
@@ -1626,7 +1611,7 @@ function saveJoinDraft(displayCode, name) {
   localStorage.removeItem(roomsKey);
 }
 
-const p2pDirectTypes = new Set(['pitch.batch', 'clock.sync.ping']);
+const p2pDirectTypes = new Set(['clock.sync.ping']);
 
 function clientLog(event, data = {}) {
   const payload = JSON.stringify({
@@ -1748,6 +1733,7 @@ function closeP2p(notify = false) {
   state.p2p.reconnectTimer = null;
   const dc = state.p2p.dc;
   const pc = state.p2p.pc;
+  state.p2p.pitch = null;
   state.p2p.dc = null;
   state.p2p.pc = null;
   state.p2p.connecting = false;
@@ -1930,6 +1916,23 @@ async function startP2p() {
         ? { ordered: false, maxPacketLifeTime: CAPTURE_PACKET_LIFETIME_MS }
         : { ordered: false, maxRetransmits: 0 })
       : pc.createDataChannel('usdx-remote', { ordered: true }), attempt);
+    if (state.rawPcmV1 && pitchDebug && state.pitchDebugV1) {
+      // Keep ordered pitch decisions independent of the expiring PCM packets.
+      const pitch = pc.createDataChannel('usce-pitch-v1', {ordered:true});
+      state.p2p.pitch = pitch;
+      pitch.addEventListener('message', event => {
+        if (state.p2p.pitch !== pitch || state.p2p.pc !== pc || state.hostRecovering) return;
+        try {
+          const message = JSON.parse(event.data);
+          if (message.type !== 'audio.pitch.window' && message.type !== 'audio.pitch.result') return;
+          if (!state.pitchWorker || message.slot !== state.slot || message.playerId !== state.playerId) return;
+          handleMessage(message).then(() => {
+            if (message.type === 'audio.pitch.result' && pitch.readyState === 'open')
+              pitch.send(JSON.stringify({type:'audio.pitch.ack', seq:message.seq}));
+          }).catch(error => clientLog('pitch.message.error', {error:String(error)}));
+        } catch { logLine('bad pitch message'); }
+      });
+    }
     const offer = await pc.createOffer();
     if (state.p2p.pc !== pc) return;
     await pc.setLocalDescription(offer);
@@ -4290,11 +4293,8 @@ function resetSongMediaClock() {
   state.lyricSyncPoints = [];
 }
 
-function clearPitchQueue(reason = '') {
-  if (reason && state.rawPcmV1) state.pitchWorker?.postMessage({type:'reset'});
-  if (!state.pitchQueue.length) return;
-  state.pitchQueue = [];
-  if (reason) micStatus.textContent = reason;
+function resetPitchPlans() {
+  state.pitchWorker?.postMessage({type:'reset'});
 }
 
 function updateMicTransportStatus(force = false) {
@@ -4309,20 +4309,7 @@ function updateMicTransportStatus(force = false) {
     return;
   }
 
-  const slot = Number(state.slot || 0);
-  if (slot <= 0) {
-    micStatus.textContent = `Mic active, not sending: select a Mic room. Queued ${state.pitchQueue.length}.`;
-    return;
-  }
-  if (!state.songSeq || rawSongPositionSec() == null) {
-    micStatus.textContent = `Mic active on Mic ${slot}, waiting for song timing. Queued ${state.pitchQueue.length}.`;
-    return;
-  }
-  const sentAgeMs = state.pitchLastSentMs ? Math.round(now - state.pitchLastSentMs) : null;
-  const timestampLagText = state.pitchTimestampLagUs == null
-    ? ''
-    : `, audio lag ${Math.round(state.pitchTimestampLagUs / 1000)} ms`;
-  micStatus.textContent = `Mic ${slot}: captured ${state.pitchFramesCaptured}, sent ${state.pitchFramesSent}, queued ${state.pitchQueue.length}${sentAgeMs == null ? '' : `, last sent ${sentAgeMs} ms ago`}${timestampLagText}.`;
+  micStatus.textContent = 'Microphone waiting for a slot.';
 }
 
 function currentGameAudioPositionSec(clientUs = clientNowUs()) {
@@ -4379,7 +4366,7 @@ function applyLyricSyncPoint(clientUs = clientNowUs()) {
 
   const after = rawSongPositionSec(clientUs);
   if (before != null && after != null && Math.abs(after - before) > 0.12) {
-    clearPitchQueue('Microphone queue reset at lyric sync point.');
+    resetPitchPlans();
   }
 }
 
@@ -4405,7 +4392,7 @@ function updateSongMediaAnchor(message = {}, source = '') {
     : state.songMediaAnchorSec + elapsedClientSec * previousRate;
   const discontinuitySec = anchorSec - predictedAnchorSec;
   if (Math.abs(discontinuitySec) > songMediaDiscontinuityThresholdSec) {
-    clearPitchQueue('Microphone queue reset for playhead jump.');
+    resetPitchPlans();
     state.songMediaAnchorSec = anchorSec;
     state.songMediaAnchorClientUs = anchorClientUs;
     state.songMediaRate = 1;
@@ -4432,7 +4419,7 @@ function updateSongClockFromMessage(message = {}, source = '') {
   const songSeq = Number(message.songSeq || state.songSeq || 0);
   if (Number.isFinite(songSeq) && songSeq > 0) {
     if (state.songSeq && songSeq !== state.songSeq) {
-      clearPitchQueue('Microphone queue reset for new song.');
+      resetPitchPlans();
     }
     state.songSeq = songSeq;
   }
@@ -5686,24 +5673,6 @@ function resetClockSync() {
   offsetValue.textContent = '--';
 }
 
-function pitchFrameClientAudioUs(frame) {
-  const receivedUs = clientNowUs();
-  const mappedUs = frame.clientAudioUs;
-  if (!Number.isFinite(mappedUs)) return null;
-
-  const inputLatencyUs = Math.max(0, Math.min(pitchReportedInputLatencyMaxUs, Number(state.micInputLatencyUs || 0)));
-  const adjustedUs = mappedUs - inputLatencyUs;
-  const lagUs = receivedUs - adjustedUs;
-  if (lagUs < -pitchWorkletTimestampMaxFutureUs || lagUs > pitchWorkletTimestampMaxStaleUs) {
-    return null;
-  }
-
-  state.pitchTimestampLagUs = state.pitchTimestampLagUs == null
-    ? lagUs
-    : Math.round(state.pitchTimestampLagUs * 0.9 + lagUs * 0.1);
-  return adjustedUs;
-}
-
 function songTimeUs(tHostUs) {
   if (!state.hostSongStartUs) return null;
   return Math.max(0, Math.round(tHostUs - state.hostSongStartUs));
@@ -6104,7 +6073,7 @@ async function handleMessage(message) {
       : Number(message.songSeq || state.songSeq || 0);
     if (Number.isFinite(nextSongSeq) && nextSongSeq > 0) {
       if (state.songSeq && nextSongSeq !== state.songSeq) {
-        clearPitchQueue('Microphone queue reset for new song.');
+        resetPitchPlans();
       }
       state.songSeq = nextSongSeq;
     }
@@ -6150,7 +6119,7 @@ async function handleMessage(message) {
       state.mediaStartUs = 0;
       state.songDurationSec = null;
       resetSongMediaClock();
-      clearPitchQueue('Microphone queue reset outside song.');
+      resetPitchPlans();
       state.currentSongMessage = null;
       state.currentLyricsMessage = null;
       stopDeviceMusic('Device music stopped.');
@@ -6206,7 +6175,7 @@ async function handleMessage(message) {
       state.mediaStartUs = 0;
       state.songDurationSec = null;
       resetSongMediaClock();
-      clearPitchQueue('Microphone queue reset at song selection.');
+      resetPitchPlans();
       state.currentSongMessage = null;
       state.currentLyricsMessage = null;
     }
@@ -6394,7 +6363,7 @@ async function handleMessage(message) {
   if (message.type === 'song.paused') {
     state.gameState = 'paused';
     updateSongClockFromMessage(message, 'song.paused');
-    clearPitchQueue('Microphone queue reset while paused.');
+    resetPitchPlans();
     pauseDeviceMusicBuffered('Device music paused.');
     updateGameStateView();
     logLine('song paused');
@@ -6405,7 +6374,7 @@ async function handleMessage(message) {
     state.currentSongMessage = { ...(state.currentSongMessage || {}), ...message };
     state.gameState = 'singing';
     updateSongClockFromMessage(message, 'song.resumed');
-    clearPitchQueue('Microphone queue reset after resume.');
+    resetPitchPlans();
     if (state.settings.playMusicOnDevice) {
       if (state.deviceMusicAudio && state.deviceMusicKey === deviceMusicTargetKey()) {
         playDeviceMusicAudio('resume');
@@ -6439,7 +6408,7 @@ async function handleMessage(message) {
     state.mediaStartUs = 0;
     state.songDurationSec = null;
     resetSongMediaClock();
-    clearPitchQueue('Microphone queue reset after song ended.');
+    resetPitchPlans();
     state.currentSongMessage = null;
     state.currentLyricsMessage = null;
     state.gameState = 'song_ended';
@@ -6606,8 +6575,6 @@ async function stopMic() {
   if (state.pcmWorklet) state.pcmWorklet.port.onmessage = null;
   if (state.pitchWorker) stopPitchWorker();
   state.pcmWorklet = state.pcmSender = state.audioSink = null;
-  state.micInputLatencyUs = 0;
-  state.pitchTimestampLagUs = null;
   $('testAudioStatus').hidden = true;
   micStatus.textContent = 'Audio stopped.';
   micButton.disabled = false;
@@ -6646,6 +6613,10 @@ function resumeMicAudio(context) {
 
 async function startMic() {
   if (state.radioView) return;
+  if (state.rawPcmV1 === false) {
+    micStatus.textContent = 'Phone microphones require native audio support in the game.';
+    return;
+  }
   const frequency = Number($('testAudioInput').value);
   if (frequency) {
     if (state.audioInput?.synthetic) return;
@@ -6670,7 +6641,9 @@ async function startMic() {
           performance.now() - state.pitchLastUiMs >= pitchUiUpdateMs) {
         let energy = 0;
         for (const sample of new Int16Array(packet, 20)) energy += sample * sample;
-        handlePitchFrame({rmsDb:energy ? 10 * Math.log10(energy / (480 * 32768 ** 2)) : -120});
+        state.pitchLastUiMs = performance.now();
+        renderMicLevel(Math.sqrt(energy / 480) / 32768);
+        updateMicTransportStatus();
       }
     }});
     startP2p();
@@ -6745,11 +6718,6 @@ async function startMic() {
     const settings = input.settings;
     $('testAudioStatus').hidden = !input.synthetic;
     $('testAudioStatus').textContent = input.synthetic ? input.label : '';
-    const reportedInputLatencySec = Number(settings.latency);
-    state.micInputLatencyUs = Number.isFinite(reportedInputLatencySec) && reportedInputLatencySec > 0
-      ? Math.min(pitchReportedInputLatencyMaxUs, Math.round(reportedInputLatencySec * 1_000_000))
-      : 0;
-    state.pitchTimestampLagUs = null;
     channelValue.textContent = settings.channelCount || 'unknown';
     micStatus.textContent = `Input: ${input.label}`;
 
@@ -6797,7 +6765,7 @@ async function startMic() {
           pcmPosition.sampleOffset = (header.getUint32(16, true) + header.getUint32(12, true)) >>> 0;
         }
         let stamp, clientEndMs;
-        if ((!state.rawPcmV1 || (state.captureTimestampsV1 && state.clock.synced)) &&
+        if (state.captureTimestampsV1 && state.clock.synced &&
             Number.isFinite(frame.captureEndSeconds)) {
           if (workletEpoch !== frame.captureEpoch) {
             workletEpoch = frame.captureEpoch;
@@ -6818,20 +6786,15 @@ async function startMic() {
           }
         }
         if (!singing || !state.captureTimestampsV1 || stamp) state.pcmSender.submit(packet, stamp);
-        if (singing && state.pitchWorker && (state.rawPcmV1 || Number.isFinite(clientEndMs))) {
-          const gate = state.rawPcmV1 ? stamp?.micGate ?? 0 :
-            classifyMicPacket(frame.peak, hostClockEstimateUs(clientEndMs * 1000));
+        if (singing && state.pitchWorker) {
           state.pitchWorker.postMessage({packet, captureEpoch:stamp?.captureEpoch ?? frame.captureEpoch,
-            captureEndHostUs:stamp?.captureEndHostUs,
-            clientEndMs, gate});
+            captureEndHostUs:stamp?.captureEndHostUs, gate:stamp?.micGate ?? 0});
         }
         if (state.rawPcmV1) micGestures.packet(packet);
         if (singing &&
             state.rawPcmV1 && performance.now() - state.pitchLastUiMs >= pitchUiUpdateMs) {
-          const samples = new Int16Array(packet, 20);
-          let sum = 0;
-          for (const sample of samples) sum += (sample / 32768) ** 2;
-          handlePitchFrame({ rmsDb: 10 * Math.log10(Math.max(1e-12, sum / samples.length)) });
+          state.pitchLastUiMs = performance.now();
+          updateMicTransportStatus();
         }
       };
       source.connect(state.pcmWorklet).connect(silentSink);
@@ -6839,7 +6802,7 @@ async function startMic() {
     if (audioContext.state !== 'running') {
       resumeMicAudio(audioContext);
     }
-    processingValue.textContent = state.rawPcmV1 ? 'Game-side pitch detection' : 'Phone pitch detection (CAMDF)';
+    processingValue.textContent = 'Game-side pitch detection';
     if (audioContext.state === 'running') {
       setActionLabel(micButton, 'Mic Running', 'microphone');
       micButton.disabled = true;
@@ -6864,8 +6827,6 @@ async function startMic() {
       }
     }
     state.audioContext = null;
-    state.micInputLatencyUs = 0;
-    state.pitchTimestampLagUs = null;
     state.micStream = null;
     resetMicBoostCapture();
     if (state.pitchWorker) stopPitchWorker();
@@ -6929,23 +6890,21 @@ function stopPitchWorker() {
   if (state.pitchSlot && state.pitchSlot === state.slot && state.rawPcmV1 && pitchDebug && state.pitchDebugV1)
     sendRelay({type:'audio.pitch.debug', enabled:false});
   state.pitchSlot = null;
-  clearPitchQueue();
 }
 
 function configurePitchWorker() {
   if (state.pitchWorker) stopPitchWorker();
   state.pitchSlot = state.slot;
-  const debug = state.rawPcmV1;
-  if (debug && !pitchDebug) return;
-  if (pitchDebug && !(debug && state.pitchDebugV1))
+  if (!pitchDebug) return;
+  if (!state.rawPcmV1 || !state.pitchDebugV1) {
     pitchDebugStatus('Pitch comparison needs a game and relay with pitchDebugV1.');
-  if (debug && (!state.pitchDebugV1 || !nativeAudioActive())) return;
-  if (!debug && state.audioInput?.synthetic) return;
+    return;
+  }
+  if (!nativeAudioActive()) return;
 
   function failed() {
     stopPitchWorker();
-    if (debug) pitchDebugStatus('Pitch comparison unavailable. Game audio is still active.');
-    else void stopMic().then(() => { micStatus.textContent = 'Could not start phone pitch detection.'; });
+    pitchDebugStatus('Pitch comparison unavailable. Game audio is still active.');
   }
   try {
     const worker = new Worker(`/pitch-worker.js?v=${encodeURIComponent(appVersion)}`, {type:'module'});
@@ -6953,18 +6912,23 @@ function configurePitchWorker() {
     worker.onerror = () => { if (state.pitchWorker === worker) failed(); };
     worker.onmessage = ({data}) => {
       if (state.pitchWorker !== worker || state.pitchSlot !== state.slot) return;
-      if (!debug) return handlePitchFrame(data);
-      if (data.type === 'audio.pitch.prepared') return sendRelay(data);
+      if (data.type === 'audio.pitch.prepared') {
+        if (data.requestId > 0) return sendRelay(data);
+        const pitch = state.p2p.pitch;
+        // The game reissues unanswered direct requests through the relay.
+        if (!state.hostRecovering && pitch?.readyState === 'open' && pitch.bufferedAmount <= 16384) {
+          try { pitch.send(JSON.stringify(data)); } catch { /* channel closing */ }
+        }
+        return;
+      }
       const {matched, different, unmatched, missed, timed, fifo, prepared, revised, firstDifference:d} = data;
       pitchDebugStatus(`Pitch: ${matched} equal, ${different} different, ${unmatched} unmatched, ${missed} missing.` +
         ` Timed: ${timed}, FIFO: ${fifo}. Prepared: ${prepared}, revised: ${revised}. At beat: ${data.onTime}, by line end: ${data.byLine}.` +
         (d ? ` First difference on beat ${d.beat} (${d.count} samples): ${d.fields.join(', ')}. Game ${d.game.join(', ')}, phone ${d.phone.join(', ')}.` : ''));
     };
-    worker.postMessage({type:'start', debug});
-    if (debug) {
-      if (!sendRelay({type:'audio.pitch.debug', enabled:true})) return failed();
-      pitchDebugStatus('Waiting for the game to score microphone audio.');
-    }
+    worker.postMessage({type:'start'});
+    if (!sendRelay({type:'audio.pitch.debug', enabled:true})) return failed();
+    pitchDebugStatus('Waiting for the game to score microphone audio.');
   } catch {
     failed();
   }
@@ -6972,118 +6936,6 @@ function configurePitchWorker() {
 
 const micGestures = createMicGestures({document,state:()=>state,control:sendControl,slot:sendSlotProfile,
   SpeechRecognition:window.SpeechRecognition||window.webkitSpeechRecognition});
-
-function handlePitchFrame(frame) {
-  if (!state.rawPcmV1) micGestures.sample(Number(frame.rmsDb));
-  state.pitchFramesCaptured += 1;
-  const nowMs = performance.now();
-  if (nowMs - state.pitchLastUiMs >= pitchUiUpdateMs) {
-    state.pitchLastUiMs = nowMs;
-    if (!state.micBoostNode) renderMicLevel(10 ** (frame.rmsDb / 20));
-  }
-
-  if (state.rawPcmV1 || state.gameState !== 'singing' || !hasActiveSongClock()) {
-    if (state.pitchQueue.length) clearPitchQueue();
-    updateMicTransportStatus(false);
-    return;
-  }
-
-  const clientAudioUs = pitchFrameClientAudioUs(frame);
-  if (clientAudioUs !== null) state.pitchQueue.push({...frame, seq:state.pitchSeq++, clientAudioUs});
-  if (state.pitchQueue.length > 3000) {
-    const dropped = state.pitchQueue.length - 3000;
-    state.pitchQueue.splice(0, dropped);
-    state.pitchLastDropped += dropped;
-    state.pitchFramesDroppedStale += dropped;
-    micStatus.textContent = `Microphone queue overflow; dropped ${state.pitchLastDropped} frames.`;
-  }
-  if (performance.now() - state.pitchLastFlushMs >= (state.p2p.connected ? 10 : 100)) {
-    flushPitchBatch();
-  }
-  updateMicTransportStatus(false);
-}
-
-function flushPitchBatch() {
-  if (state.rawPcmV1 || state.hostRecovering || !(state.slot > 0) || state.gameState !== 'singing') {
-    clearPitchQueue();
-    return;
-  }
-  const nowMs = performance.now();
-  const relayMode = !state.p2p.connected;
-  const minFlushMs = relayMode ? 100 : 10;
-  if (nowMs - state.pitchLastFlushMs < minFlushMs) return;
-  state.pitchLastFlushMs = nowMs;
-  applyLyricSyncPoint();
-  if (!state.pitchQueue.length || !state.songSeq) return;
-  if (!state.ws || state.ws.readyState !== WebSocket.OPEN) return;
-
-  const pending = [];
-  let consumed = 0;
-  const nowMediaPositionSec = rawSongPositionSec();
-  if (nowMediaPositionSec == null) {
-    updateMicTransportStatus(false);
-    return;
-  }
-  for (let index = 0; index < state.pitchQueue.length; index += 1) {
-    const frame = state.pitchQueue[index];
-    if (pending.length >= 48) break;
-    const mediaPositionSec = rawSongPositionSec(frame.clientAudioUs);
-    if (mediaPositionSec == null) {
-      consumed = index + 1;
-      continue;
-    }
-    if (mediaPositionSec < 0) {
-      consumed = index + 1;
-      continue;
-    }
-    if (nowMediaPositionSec - mediaPositionSec > maxPitchQueueAgeSec) {
-      consumed = index + 1;
-      continue;
-    }
-    if (mediaPositionSec - nowMediaPositionSec > 0.75) break;
-    const songTimeUsValue = Math.round(mediaPositionSec * 1_000_000);
-    if (songTimeUsValue < 0) {
-      consumed = index + 1;
-      continue;
-    }
-    pending.push({ ...frame, songTimeUs: songTimeUsValue });
-    consumed = index + 1;
-  }
-  if (!pending.length) {
-    if (consumed > 0) {
-      state.pitchQueue.splice(0, consumed);
-      state.pitchFramesDroppedStale += consumed;
-    }
-    updateMicTransportStatus(false);
-    return;
-  }
-
-  const baseSongTimeUs = Math.round(pending[0].songTimeUs);
-  const frameDurUs = Math.round(pending[0].durUs || 0);
-  const frames = pending.map((frame) => [
-    Math.max(0, Math.round(frame.songTimeUs) - baseSongTimeUs),
-    frame.f0Cents, Math.round(frame.rmsDb * 10), 255, Number(frame.voiced), frame.shortCents
-  ]);
-  const sent = send({
-    type: 'pitch.batch',
-    camdfV1: true,
-    songSeq: state.songSeq,
-    slot: state.slot,
-    playerSlot: state.slot,
-    compact: true,
-    batchSeq: pending[0].seq,
-    baseSongTimeUs,
-    frameDurUs,
-    frames
-  });
-  if (sent) {
-    state.pitchQueue.splice(0, consumed);
-    if (consumed > pending.length) state.pitchFramesDroppedStale += consumed - pending.length;
-    state.pitchFramesSent += pending.length;
-    state.pitchLastSentMs = performance.now();
-    updateMicTransportStatus(false);
-  }
-}
 
 function loadImageFromUrl(url) {
   return new Promise((resolve, reject) => {
@@ -7578,7 +7430,6 @@ partyResetLeaderboardButton?.addEventListener('click', () => sendPartyControl('p
 
 setInterval(sendClockPing, 1000);
 setInterval(() => { if (state.rawPcmV1) renderConnectionState(); }, 100);
-setInterval(flushPitchBatch, 10);
 setInterval(renderRemoteLyrics, 100);
 setInterval(updateSongProgressView, 500);
 setInterval(updateDeviceMusicDiagnostics, 500);
