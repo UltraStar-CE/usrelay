@@ -92,11 +92,11 @@ test('updating the final window keeps the other pending beats intact', () => {
   const replies = [];
   stream.onPrepared = reply => replies.push(reply);
   const plan = {count:2048, threshold:0.1, measureBoost:false, targetEndUs:90000};
-  for (let beat=0; beat<16; beat++) stream.schedule({...plan, beat});
+  for (let beat=0; beat<64; beat++) stream.schedule({...plan, beat});
   stream.schedule({...plan, beat:9, targetEndUs:93000, snapped:true});
   for (const [i, frame] of capture(48000, 0.12).packets.entries())
     stream.push({...frame, captureEpoch:1, captureEndHostUs:10000*(i+1), gate:2});
-  assert.equal(replies.length, 16);
+  assert.equal(replies.length, 64);
   assert.equal(replies.find(reply => reply.beat === 9).endSample, 9*480);
   assert.equal(replies.find(reply => reply.beat === 9).targetEndUs, 93000);
 });

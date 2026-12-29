@@ -162,7 +162,7 @@ For timed input, the host may send an advance `audio.pitch.window` with
 beat, count, targetEndUs, threshold and measureBoost for the assigned slot.
 The worker uses the same host-clock microphone packet stamps as UAP1. It
 can return one `audio.pitch.prepared` per outstanding beat and targetEndUs.
-The relay supplies the owner, slot and requested length. At most 16 pending
+The relay supplies the owner, slot and requested length. At most 64 pending
 windows are retained per consenting connection. These replies never score.
 
 Each result includes slot, playerId, per-slot seq, beat, count, timed, gate,
@@ -172,10 +172,12 @@ Timed reads carry targetEndUs and snapped (the receiver accepted a packet
 boundary before the next packet arrived). If a preview is missing or the
 window changed, the host may request the final coordinates, including snapped,
 without disclosing the reference decision. The host holds the diagnostic
-reference until a match, line completion or 180 ms, whichever comes first.
+reference until a match or up to one second from the request. The player's
+line closes at most one second after its calibrated end, including any PCM wait.
+Each player advances as soon as their own input is available.
 The bounded queue also flushes on overflow, FIFO fallback and song end.
 preparedMatch indicates an identical independent reply. An accompanying
-replyWaitMs (0 to 180 inclusive) means it arrived after the first check,
+replyWaitMs (0 to 1000 inclusive) means it arrived after the first check,
 even if both checks fell in the same millisecond. FIFO reads carry missingPackets, a
 nine-bit mask of inserted silent packets, newest first. The phone selects
 timed windows using the final target and integer interpolation before checking
