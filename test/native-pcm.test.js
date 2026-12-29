@@ -2,6 +2,21 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { NativePcmSender } from '../public/native-pcm.js';
 
+test('generated calibration follows the pitch route without needing a microphone audio ACK', () => {
+  const direct=[], relay=[];
+  const sender=new NativePcmSender({active:()=>true,
+    channel:()=>({readyState:'open',bufferedAmount:0,send:p=>direct.push(p)}),
+    relay:m=>relay.push(m)});
+  const packet = new ArrayBuffer(980);
+  new DataView(packet).setUint32(0,0x31434155,true);
+  sender.submit(packet,undefined,true);
+  assert.equal(direct.length,1);
+  assert.equal(relay.length,0);
+  sender.submit(packet,undefined,false);
+  assert.equal(direct.length,1);
+  assert.equal(relay.length,1);
+});
+
 test('calibration-only congestion does not switch microphone routing or measure a different path',()=>{
   let now=0;const relayed=[],dc={readyState:'open',bufferedAmount:0,send(){}};
   const sender=new NativePcmSender({now:()=>now,active:()=>true,channel:()=>dc,

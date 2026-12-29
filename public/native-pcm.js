@@ -63,14 +63,14 @@ export class NativePcmSender {
       }
     }
   }
-  submit(packet, stamp) {
+  submit(packet, stamp, calibrationDirect) {
     if (!this.active() || !(packet instanceof ArrayBuffer) || packet.byteLength !== 980) return;
     const calibration = new DataView(packet).getUint32(0, true) === 0x31434155;
     if (calibration) stamp = undefined;
     const dc = this.channel();
     let direct = false;
     const bufferLimit = stamp ? STAMPED_BUFFER_LIMIT : LEGACY_BUFFER_LIMIT;
-    if (dc?.readyState === 'open' && dc.bufferedAmount < bufferLimit) {
+    if ((!calibration || calibrationDirect !== false) && dc?.readyState === 'open' && dc.bufferedAmount < bufferLimit) {
       try {
         if (stamp) {
           const data = new Uint8Array(packet.byteLength + 12 + Number(stamp.micGate !== undefined));
@@ -89,8 +89,9 @@ export class NativePcmSender {
     }
     // A test packet must follow the established microphone route. If only its
     // send is congested, dropping it is preferable to fitting a different path.
-    if (calibration && !direct && this.confirmed()) { ++this.dropped; return; }
-    if (!direct || !this.confirmed()) {
+    const confirmed = calibration ? (calibrationDirect ?? this.confirmed()) : this.confirmed();
+    if (calibration && !direct && confirmed) { ++this.dropped; return; }
+    if (!direct || !confirmed) {
       if (!calibration) this.lastFallback = this.now();
       const pcm = btoa(String.fromCharCode(...new Uint8Array(packet)));
       const message = { type: calibration ? 'audio.calibration.pcm' : 'audio.pcm', pcm };

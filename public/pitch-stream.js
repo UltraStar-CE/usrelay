@@ -106,9 +106,17 @@ export class PitchStream {
       }
     }
     const gate = this.gateAt(end, count, timed, missingPackets);
+    const decision = analyzePitch(samples, gate, threshold, measureBoost);
+    if (request.beat < -128) {
+      // Meter windows also serve unassigned backing singers. Choir uses
+      // the ungated pitch, gated by the game's RMS threshold instead.
+      decision.rms = Math.round(Math.sqrt(samples.reduce((sum, s) => sum + s*s, 0) / count));
+      decision.choirTone = decision.rms < 96 ? -1 :
+        (decision.valid ? decision.toneAbs : analyzePitch(samples, 2, threshold, false).toneAbs) % 12;
+    }
     return {endSample:(this.next - (this.end - end)) >>> 0, gate,
       hash:digest(samples, 31), tail:digest(samples, 65599),
-      ...analyzePitch(samples, gate, threshold, measureBoost)};
+      ...decision};
   }
 
   compare(game) {

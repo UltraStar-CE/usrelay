@@ -120,6 +120,30 @@ test('pitch diagnostics are private to the consenting connection and its current
   generation.host(legacy, {type:'room.close', protocol:1});
 });
 
+test('pitch-only scoring accepts one reply per authorized request and binds the host token', async () => {
+  const host = peer(), phone = peer();
+  generation.host(host, {type:'host.hello', capabilities:[...capabilities,'pitchRecoveryV1']});
+  const {displayCode} = host.received('room.created')[0];
+  await generation.client(phone, {type:'client.join',displayCode,preferredSlot:1});
+  const {playerId,slot,pitchRecoveryV1} = phone.received('client.joined')[0];
+  assert.equal(pitchRecoveryV1,true);
+  await generation.client(phone, {...debug,recovery:true,compare:false});
+  const plan = {type:'audio.pitch.window',protocol:1,playerId,slot,count:4096,beat:15,
+    targetEndUs:900001,threshold:0.1,measureBoost:true};
+  generation.host(host, plan);
+  assert.equal(phone.received(plan.type).length,0);
+  generation.host(host, {...plan,recovery:30});
+  const request = phone.received(plan.type)[0];
+  assert.equal(request.recovery,undefined);
+  const reply = {type:'audio.pitch.prepared',protocol:1,requestId:request.requestId,beat:15,
+    targetEndUs:900001,captureEpoch:2,endSample:8000,gate:2,valid:true,toneAbs:33,
+    recoverableTone:-1,peak:21000,aboveHalf:true,hash:415,tail:2500,recovery:19};
+  await generation.client(phone,reply);
+  await generation.client(phone,reply);
+  assert.deepEqual(host.received(reply.type).map(r=>r.recovery),[30]);
+  generation.host(host, {type:'room.close',protocol:1});
+});
+
 test('the browser can import the pitch module as JavaScript', async t => {
   const server = generation.server.listen(0, '127.0.0.1');
   t.after(() => server.close());

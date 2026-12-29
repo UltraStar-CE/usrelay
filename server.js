@@ -441,6 +441,7 @@ function microphoneCapabilities(room) {
   return {
     rawPcmV1: room.capabilities.includes('rawPcmV1'),
     pitchDebugV1: room.capabilities.includes('pitchDebugV1'),
+    pitchRecoveryV1: room.capabilities.includes('pitchRecoveryV1'),
     audioCalibrationV1: room.capabilities.includes('audioCalibrationV1'),
     captureTimestampsV1: room.capabilities.includes('captureTimestampsV1'),
     phoneThresholdV1: room.capabilities.includes('phoneThresholdV1')
@@ -742,7 +743,7 @@ function resumeRoom(hostConn, hello, webApp, companionViews) {
   attachHostToRoom(hostConn, room, hostToken);
   // Wide slots and private pitch diagnostics require a fresh host opt-in.
   room.capabilities = Array.isArray(hello.capabilities) ? hello.capabilities
-    : room.capabilities.filter(capability => !['wideMicSlotsV1','pitchDebugV1'].includes(capability));
+    : room.capabilities.filter(capability => !['wideMicSlotsV1','pitchDebugV1','pitchRecoveryV1'].includes(capability));
   const slotLimit = phoneMicSlotLimit(room);
   const releasedPlayers = [];
   for (const player of room.players.values()) {
@@ -1618,13 +1619,15 @@ function canDebugPitch(room, player) {
     player.slot > 0 && player.slot <= room.maxPlayers && !slotTaken(room, player.slot, player);
 }
 
-function setPitchDebug(player, enabled) {
+function setPitchDebug(player, enabled, recovery = false, compare = true) {
   const {conn, playerId, slot} = player;
   const {host, roomId} = conn.room;
   const sent = host?.sendJson({type:'audio.pitch.debug', protocol:protocolVersion, roomId,
-    playerId, slot, enabled});
+    playerId, slot, enabled, ...(recovery ? {recovery,compare} : {})});
   conn.pitchPlans = new Map();
   conn.pitchDebugSlot = enabled && sent !== false ? slot : 0;
+  conn.pitchRecovery = recovery;
+  conn.pitchCompare = compare;
 }
 
 function stopPitchDebug(player) {
@@ -1643,6 +1646,11 @@ function deliverPitchResult(room, msg) {
     aboveHalf,peak,hash,tail,beat,seq,timed} = msg;
   const player = room.players.get(playerId);
   if (!canDebugPitch(room, player) || player.slot !== slot || player.conn.pitchDebugSlot !== slot) return;
+  const recovery = msg.recovery;
+  if (recovery !== undefined) {
+    if (!player.conn.pitchRecovery || msg.type !== 'audio.pitch.window' ||
+        !Number.isSafeInteger(recovery) || recovery <= 0 || msg.snapped) return;
+  } else if (!player.conn.pitchCompare) return;
   const integer = (value, min, max) => Number.isInteger(value) && value >= min && value <= max;
   if (![2048,4096].includes(count) || !Number.isSafeInteger(beat) ||
       !Number.isFinite(threshold) || threshold < 0 || threshold > 1 ||
@@ -1656,15 +1664,16 @@ function deliverPitchResult(room, msg) {
   // An opening recheck can overlap the original beat. Even identical end
   // times can select different samples when a packet boundary was snapped.
   const plans = player.conn.pitchPlans;
-  const pending = Array.from(plans.values()).find(p => p.beat === beat &&
+  const pending = Array.from(plans.values()).find(p => p.beat === beat && p.recovery === recovery &&
     p.targetEndUs === targetEndUs && p.count === count && p.threshold === threshold &&
     p.measureBoost === measureBoost && p.snapped === (snapped === true));
   if (msg.type === 'audio.pitch.window') {
-    if (pending) return;
+    if (pending && !recovery) return;
+    if (pending) plans.delete(pending.requestId);
     if (plans.size >= 64) plans.delete(plans.keys().next().value);
     const requestId = (player.conn.lastPitchRequest || 0) + 1;
     player.conn.lastPitchRequest = requestId;
-    plans.set(requestId, {requestId,beat,targetEndUs,count,threshold,measureBoost,snapped:snapped === true});
+    plans.set(requestId, {requestId,beat,targetEndUs,count,threshold,measureBoost,recovery,snapped:snapped === true});
     player.conn.sendJson({type:msg.type, protocol:protocolVersion, playerId,slot,count,beat,
       requestId,threshold,measureBoost,targetEndUs,...(snapped === true ? {snapped} : {})});
     return;
@@ -2677,10 +2686,17 @@ async function handleClientMessage(conn, msg) {
         !Number.isInteger(captureEpoch) || captureEpoch < 1 || captureEpoch > 0xffffffff ||
         !Number.isInteger(endSample) || endSample < 0 || endSample > 0xffffffff || !validPitchDecision(msg)) return;
     const {count} = plan;
+    const meter = {};
+    if (beat < -128) {
+      if (!Number.isInteger(msg.rms) || msg.rms < 0 || msg.rms > 32768 ||
+          !Number.isInteger(msg.choirTone) || msg.choirTone < -1 || msg.choirTone > 11) return;
+      meter.rms = msg.rms;
+      meter.choirTone = msg.choirTone;
+    }
     conn.pitchPlans.delete(requestId);
     room.host?.sendJson({type:msg.type, protocol:protocolVersion, roomId:room.roomId,
       playerId:player.playerId, slot:player.slot, count,beat,targetEndUs,captureEpoch,endSample,
-      gate,valid,toneAbs,recoverableTone,aboveHalf,peak,hash,tail});
+      gate,valid,toneAbs,recoverableTone,aboveHalf,peak,hash,tail,...meter,...(plan.recovery ? {recovery:plan.recovery} : {})});
     return;
   }
 
@@ -2689,7 +2705,8 @@ async function handleClientMessage(conn, msg) {
       conn.sendJson({type:'error', protocol:protocolVersion, code:'pitch.debug_unavailable'});
       return;
     }
-    setPitchDebug(player, msg.enabled);
+    setPitchDebug(player, msg.enabled, msg.recovery === true && room.capabilities.includes('pitchRecoveryV1'),
+      msg.compare !== false);
     return;
   }
 

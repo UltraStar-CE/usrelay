@@ -120,16 +120,31 @@ window of 262144. Grant at least 32768 or the remaining file length, whichever
 is smaller, to allow a chunk. Cancel and end messages need no credit.
 Omitting `creditEnabled` keeps the original unpaced behavior.
 
-Native PCM is fixed 48 kHz. Browser capture is resampled before transport.
+Capture is resampled to mono 48 kHz on the phone. For the generated calibration
+signal and optional PCM detector comparison, the following transport rules apply.
 Only receiver-confirmed recent direct delivery stops duplicate server copies;
 sequence numbers suppress duplicates and loss resumes fallback. Neither an
 open signaling socket nor a local WebRTC connection alone proves delivery.
-The native game remains responsible for pitch, scoring and timing.
+The game owns scoring and timing.
 
 ### Phone pitch and comparison
 
-Phone microphones require `rawPcmV1`. Losing a direct connection falls back
-to relayed PCM with the same detector, clock and sample selection.
+Normal microphones require `pitchRecoveryV1` and `captureTimestampsV1` in
+addition to the native transport and pitch messaging capabilities. An assigned
+phone starts the worker with `audio.pitch.debug`, `enabled: true`, `recovery: true`
+and `compare: false`. It keeps just over five seconds of samples locally.
+No microphone PCM is sent at startup, on connection loss or on worker failure.
+Digital calibration uses generated UAC1 packets only.
+
+The game schedules `audio.pitch.window` for the calibrated capture timestamp of
+each beat. The worker runs CAMDF on exactly 2048 or 4096 samples and sends a
+timestamped `audio.pitch.prepared`. The positive recovery token binds a reply to
+one host request. The game checks the slot, singer, session, capture epoch,
+sample count and requested end time. Missing replies are retried against the
+same capture history. Each player's trace advances independently, with up to
+two seconds to fill a missing beat before scoring moves on. Negative beats
+-128 through -1 are timing probes. Beats -192 through -129 are meter windows
+which also carry RMS and ungated choir pitch. Neither awards song points.
 
 For live diagnostics, open the full client with `?view=full&pitchDebug=1`.
 When the host advertises `pitchDebugV1`, an assigned microphone may send
@@ -159,7 +174,7 @@ echoes the requestId in `audio.pitch.prepared`.
 Each request permits one reply. Rechecks and packet-boundary revisions for
 the same beat can coexist and arrive in either order.
 The host uses the reliable, ordered `usce-pitch-v1` channel on the microphone
-peer connection when direct audio is arriving. The receiver assigns negative
+peer connection when available. The receiver assigns negative
 request IDs and binds replies to the original owner, slot and window.
 The browser acknowledges each direct result with `audio.pitch.ack` and its
 sequence number. The receiver tracks up to 64 outstanding messages per slot.
@@ -167,7 +182,8 @@ On channel closure or timeout (100 ms after send or the requested window end,
 whichever is later), the host resends unanswered requests and unacknowledged
 results through the relay. The relay uses positive request IDs and supplies
 the owner, slot and requested length. Result sequences suppress duplicates
-across both routes. These replies never score.
+across both routes. Only host-requested windows with a recovery token can
+score. Ordinary comparison reports are diagnostic.
 
 Each result includes slot, playerId, per-slot seq, beat, count, timed, gate,
 threshold, measureBoost, toneAbs, valid, recoverableTone, aboveHalf and peak.
@@ -176,8 +192,8 @@ Timed reads carry targetEndUs and snapped (the receiver accepted a packet
 boundary before the next packet arrived). If a preview is missing or the
 window changed, the host may request the final coordinates, including snapped,
 without disclosing the reference decision. The host holds the diagnostic
-reference until a match or up to one second from the request. The player's
-line closes at most one second after its calibrated end, including any PCM wait.
+reference until a match or up to one second from the request. This comparison
+timeout is independent of the two-second scoring deadline.
 Each player advances as soon as their own input is available.
 The bounded queue also flushes on overflow, FIFO fallback and song end.
 preparedMatch indicates an identical independent reply. An accompanying
