@@ -46,9 +46,9 @@ test('pitch diagnostics are private to the consenting connection and its current
   generation.host(host, {...request, targetEndUs:-5});
   generation.host(host, {...request, pcm:'never forward'});
   generation.host(host, {...request, snapped:false});
-  assert.deepEqual(phone.received(request.type), [request]);
+  assert.deepEqual(phone.received(request.type), [{...request,requestId:1}]);
   assert.deepEqual(observer.received(request.type), []);
-  const answer = {type:'audio.pitch.prepared',protocol:1,beat:23,targetEndUs:request.targetEndUs,
+  const answer = {type:'audio.pitch.prepared',protocol:1,requestId:1,beat:23,targetEndUs:request.targetEndUs,
     captureEpoch:1,endSample:8000,gate:2,valid:true,toneAbs:33,recoverableTone:-1,
     peak:21000,aboveHalf:true,hash:415,tail:2500};
   await generation.client(other, answer);
@@ -57,15 +57,21 @@ test('pitch diagnostics are private to the consenting connection and its current
   assert.equal(host.received(answer.type).length, 0);
   await generation.client(phone, {...answer,slot:1,playerId:'other',pcm:'never forward'});
   await generation.client(phone, answer);
-  assert.deepEqual(host.received(answer.type), [{...answer,roomId,playerId,slot,count:2048}]);
+  const {requestId, ...decision} = answer;
+  assert.deepEqual(host.received(answer.type), [{...decision,roomId,playerId,slot,count:2048}]);
   generation.host(host, request);
   const revision = {...request, targetEndUs:request.targetEndUs+20000, snapped:true};
   generation.host(host, revision);
-  assert.deepEqual(phone.received(request.type).at(-1), revision);
+  assert.deepEqual(phone.received(request.type).at(-1), {...revision,requestId:3});
+  generation.host(host, {...request, snapped:true});
+  assert.equal(phone.received(request.type).at(-1).requestId, 4);
   await generation.client(phone, answer);
   assert.equal(host.received(answer.type).length, 1);
-  await generation.client(phone, {...answer, targetEndUs:revision.targetEndUs});
-  assert.equal(host.received(answer.type).length, 2);
+  await generation.client(phone, {...answer,requestId:3,targetEndUs:revision.targetEndUs});
+  await generation.client(phone, {...answer,requestId:2});
+  await generation.client(phone, {...answer,requestId:4,endSample:7920});
+  await generation.client(phone, {...answer,requestId:4,endSample:7920});
+  assert.deepEqual(host.received(answer.type).map(m => m.endSample), [8000,8000,8000,7920]);
   for (const invalid of [{slot:1}, {count:4000}, {gate:4}, {hash:-1}, {seq:0}, {valid:1}]) {
     generation.host(host, {...result, ...invalid});
   }

@@ -161,7 +161,9 @@ line or rest. A missing reply never removes points.
 For timed input, the host may send an advance `audio.pitch.window` with
 beat, count, targetEndUs, threshold and measureBoost for the assigned slot.
 The worker uses the same host-clock microphone packet stamps as UAP1. It
-can return one `audio.pitch.prepared` per outstanding beat and targetEndUs.
+echoes the relay's connection-local requestId in `audio.pitch.prepared`.
+Each request permits one reply. Rechecks and packet-boundary revisions for
+the same beat can coexist and arrive in either order.
 The relay supplies the owner, slot and requested length. At most 64 pending
 windows are retained per consenting connection. These replies never score.
 

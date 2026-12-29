@@ -1663,16 +1663,20 @@ function deliverPitchResult(room, msg) {
     if (!Number.isSafeInteger(targetEndUs) || targetEndUs <= 0) return;
     timing.targetEndUs = targetEndUs;
   }
+  // An opening recheck can overlap the original beat. Even identical end
+  // times can select different samples when a packet boundary was snapped.
+  const plans = player.conn.pitchPlans;
+  const pending = Array.from(plans.values()).find(p => p.beat === beat &&
+    p.targetEndUs === targetEndUs && p.count === count && p.threshold === threshold &&
+    p.measureBoost === measureBoost && p.snapped === (snapped === true));
   if (msg.type === 'audio.pitch.window') {
-    const plans = player.conn.pitchPlans;
-    const pending = plans.get(beat);
-    if (pending && pending.targetEndUs === targetEndUs && pending.count === count &&
-        pending.threshold === threshold && pending.measureBoost === measureBoost &&
-        pending.snapped === (snapped === true)) return;
-    if (!pending && plans.size >= 64) plans.delete(plans.keys().next().value);
-    plans.set(beat, {targetEndUs,count,threshold,measureBoost,snapped:snapped === true});
+    if (pending) return;
+    if (plans.size >= 64) plans.delete(plans.keys().next().value);
+    const requestId = (player.conn.lastPitchRequest || 0) + 1;
+    player.conn.lastPitchRequest = requestId;
+    plans.set(requestId, {requestId,beat,targetEndUs,count,threshold,measureBoost,snapped:snapped === true});
     player.conn.sendJson({type:msg.type, protocol:protocolVersion, playerId,slot,count,beat,
-      threshold,measureBoost,targetEndUs,...(snapped === true ? {snapped} : {})});
+      requestId,threshold,measureBoost,targetEndUs,...(snapped === true ? {snapped} : {})});
     return;
   }
   if (captureEpoch !== undefined) {
@@ -1681,7 +1685,7 @@ function deliverPitchResult(room, msg) {
     Object.assign(timing, {captureEpoch,endSample}, timed ? {snapped} : {missingPackets});
   }
   if (!validPitchDecision(msg) || !Number.isSafeInteger(seq) || seq <= 0 || typeof timed !== 'boolean') return;
-  player.conn.pitchPlans.delete(beat);
+  if (pending) plans.delete(pending.requestId);
   if (timed && msg.preparedMatch === true) {
     timing.preparedMatch = true;
     if (integer(msg.replyWaitMs, 0, 1000)) timing.replyWaitMs = msg.replyWaitMs;
@@ -2675,13 +2679,14 @@ async function handleClientMessage(conn, msg) {
 
   if (msg.type === 'audio.pitch.prepared') {
     // At most one reply to an outstanding host request. Never accept a client-supplied identity.
-    const {beat,targetEndUs,captureEpoch,endSample,gate,valid,toneAbs,recoverableTone,aboveHalf,peak,hash,tail} = msg;
+    const {requestId,beat,targetEndUs,captureEpoch,endSample,gate,valid,toneAbs,recoverableTone,aboveHalf,peak,hash,tail} = msg;
+    const plan = conn.pitchPlans?.get(requestId);
     if (!canDebugPitch(room, player) || conn.pitchDebugSlot !== player.slot ||
-        !Number.isSafeInteger(targetEndUs) || conn.pitchPlans.get(beat)?.targetEndUs !== targetEndUs ||
+        !plan || plan.beat !== beat || plan.targetEndUs !== targetEndUs ||
         !Number.isInteger(captureEpoch) || captureEpoch < 1 || captureEpoch > 0xffffffff ||
         !Number.isInteger(endSample) || endSample < 0 || endSample > 0xffffffff || !validPitchDecision(msg)) return;
-    const {count} = conn.pitchPlans.get(beat);
-    conn.pitchPlans.delete(beat);
+    const {count} = plan;
+    conn.pitchPlans.delete(requestId);
     room.host?.sendJson({type:msg.type, protocol:protocolVersion, roomId:room.roomId,
       playerId:player.playerId, slot:player.slot, count,beat,targetEndUs,captureEpoch,endSample,
       gate,valid,toneAbs,recoverableTone,aboveHalf,peak,hash,tail});
