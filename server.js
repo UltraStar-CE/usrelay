@@ -1669,7 +1669,7 @@ function deliverPitchResult(room, msg) {
     if (pending && pending.targetEndUs === targetEndUs && pending.count === count &&
         pending.threshold === threshold && pending.measureBoost === measureBoost &&
         pending.snapped === (snapped === true)) return;
-    if (!pending && plans.size >= 16) plans.delete(plans.keys().next().value);
+    if (!pending && plans.size >= 64) plans.delete(plans.keys().next().value);
     plans.set(beat, {targetEndUs,count,threshold,measureBoost,snapped:snapped === true});
     player.conn.sendJson({type:msg.type, protocol:protocolVersion, playerId,slot,count,beat,
       threshold,measureBoost,targetEndUs,...(snapped === true ? {snapped} : {})});
@@ -1684,7 +1684,7 @@ function deliverPitchResult(room, msg) {
   player.conn.pitchPlans.delete(beat);
   if (timed && msg.preparedMatch === true) {
     timing.preparedMatch = true;
-    if (integer(msg.replyWaitMs, 0, 180)) timing.replyWaitMs = msg.replyWaitMs;
+    if (integer(msg.replyWaitMs, 0, 1000)) timing.replyWaitMs = msg.replyWaitMs;
   }
   if (timed && msg.recheck === true) timing.recheck = true;
   if (timed && msg.alignment) {

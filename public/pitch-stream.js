@@ -84,7 +84,7 @@ export class PitchStream {
 
   schedule(request) {
     if (!this.debug) return;
-    if (!this.plans.has(request.beat) && this.plans.size >= 16) this.plans.delete(this.plans.keys().next().value);
+    if (!this.plans.has(request.beat) && this.plans.size >= 64) this.plans.delete(this.plans.keys().next().value);
     const plan = {...request, timed:true};
     this.plans.set(plan.beat, plan);
     this.prepare(plan);
