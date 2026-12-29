@@ -38,6 +38,29 @@ function camdf(samples) {
       best = tone;
     }
   }
+  // Match URecord.ResolveRepeatedPeriod. Test shorter periods on the
+  // central half, away from adjacent notes and the circular seam.
+  if (best + 12 >= delays.length) return best;
+  const first = count / 4, stop = count - first;
+  let mean = 0;
+  for (let i = first; i < stop; ++i) mean += samples[i];
+  mean /= stop - first;
+  let budget = 0;
+  for (let i = first; i < stop; ++i) budget += Math.abs(samples[i] - mean);
+  if (!budget) return best;
+  budget *= 0.01;
+  for (let n = 16; n >= 2; --n) {
+    const tone = best + Math.round(12 * Math.log2(n));
+    if (tone >= delays.length) continue;
+    const lag = (delays[best].delay + delays[best].fraction) / n;
+    const d = Math.trunc(lag), fraction = lag - d;
+    let error = 0;
+    for (let i = first; i + d + 1 < stop; ++i) {
+      error += Math.abs((1 - fraction) * samples[i + d] + fraction * samples[i + d + 1] - samples[i]);
+      if (error > budget) break;
+    }
+    if (error <= budget) return tone;
+  }
   return best;
 }
 
