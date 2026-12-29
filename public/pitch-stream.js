@@ -5,29 +5,26 @@ const digest = (samples, base) =>
   samples.reduce((hash, sample) => (Math.imul(hash, base) + (sample & 0xffff)) >>> 0, 0);
 
 export class PitchStream {
-  constructor(debug, onPrepared) {
+  constructor(onPrepared) {
     this.onPrepared = onPrepared;
-    this.debug = debug;
-    const capacity = debug ? 262144 : 8192;
-    this.mask = capacity - 1;
-    this.pcm = new Int16Array(capacity);
-    this.gates = new Uint8Array(debug ? 1024 : 32);
-    if (debug) {
-      this.times = new Float64Array(this.gates.length);
-      this.plans = new Map();
-    }
+    this.pcm = new Int16Array(262144);
+    this.mask = this.pcm.length - 1;
+    this.gates = new Uint8Array(1024);
+    this.times = new Float64Array(this.gates.length);
+    this.plans = new Map();
+    this.gaps = new Set();
     this.end = 0;
     this.stats = {matched:0, different:0, unmatched:0, missed:0, timed:0, fifo:0, prepared:0, revised:0, onTime:0, byLine:0};
   }
 
-  push({packet, captureEpoch, captureEndHostUs, clientEndMs, gate}) {
+  push({packet, captureEpoch, captureEndHostUs, gate}) {
     const header = new DataView(packet);
     if (header.getUint32(0, true) !== 0x31504155) return; // exclude calibration
     const offset = header.getUint32(16, true);
     const sequence = header.getUint32(4, true);
     if (this.epoch !== captureEpoch || this.next !== offset || this.sequence !== sequence) {
       this.end = 0;
-      if (this.debug && this.epoch !== undefined) this.plans.clear();
+      if (this.epoch !== undefined) this.plans.clear();
     }
     this.epoch = captureEpoch;
     this.next = (offset + 480) >>> 0;
@@ -35,31 +32,10 @@ export class PitchStream {
     const packetIndex = (this.end / 480) & (this.gates.length - 1);
     this.gates[packetIndex] = gate;
     for (let i = 0; i < 480; ++i) this.pcm[this.end++ & this.mask] = header.getInt16(20 + i * 2, true);
-    if (this.debug) {
-      this.times[packetIndex] = captureEndHostUs;
-      for (const plan of this.plans.values()) {
-        if (!plan.result && captureEndHostUs >= plan.targetEndUs) this.prepare(plan);
-      }
-      return;
+    this.times[packetIndex] = captureEndHostUs;
+    for (const plan of this.plans.values()) {
+      if (!plan.result && captureEndHostUs >= plan.targetEndUs) this.prepare(plan);
     }
-    if (this.end < 4096) return;
-    // Older hosts have no beat-window requests. Timestamp the centre of each
-    // complete 48 kHz window on the capture clock, independent of worker lag.
-    const samples = this.samplesAt(this.end, 4096);
-    // Send both decisions for the same centre. Only the game knows which
-    // chart fragment and playback tempo will be scored here.
-    const cents = (window, end) => {
-      const gate = this.gateAt(end, window.length, true);
-      const result = analyzePitch(window, gate, 0, false);
-      return result.valid ? 3600 + result.toneAbs * 100 : 0;
-    };
-    const f0Cents = cents(samples, this.end);
-    const shortCents = cents(samples.subarray(1024, 3072), this.end - 1024);
-    let energy = 0;
-    for (const sample of samples) energy += sample * sample;
-    return {clientAudioUs: Math.round(clientEndMs * 1000 - 2048 * 1e6 / 48000),
-      durUs:10000, voiced:f0Cents > 0, f0Cents, shortCents,
-      rmsDb:energy ? 10 * Math.log10(energy / (4096 * 32768 ** 2)) : -120};
   }
 
   gateAt(end, count, timed, missing = 0) {
@@ -83,7 +59,6 @@ export class PitchStream {
   }
 
   schedule(request) {
-    if (!this.debug) return;
     const key = request.requestId ?? request.beat;
     if (!this.plans.has(key) && this.plans.size >= 64) this.plans.delete(this.plans.keys().next().value);
     const plan = {...request, timed:true};
@@ -138,9 +113,19 @@ export class PitchStream {
 
   compare(game) {
     const {seq, count, beat} = game;
-    if (!this.debug || ![2048,4096].includes(count) || seq <= this.lastSeq) return;
-    if (this.lastSeq) this.stats.missed += seq - this.lastSeq - 1;
-    this.lastSeq = seq;
+    if (![2048,4096].includes(count) || !Number.isSafeInteger(seq) || seq < 1) return;
+    // Relay retries may be overtaken by a direct result or arrive twice.
+    if (seq <= this.lastSeq) {
+      if (!this.gaps.delete(seq)) return;
+      --this.stats.missed;
+    } else {
+      if (this.lastSeq && seq > this.lastSeq + 1) {
+        this.stats.missed += seq - this.lastSeq - 1;
+        for (let i = Math.max(this.lastSeq + 1, seq - 64); i < seq; ++i) this.gaps.add(i);
+        while (this.gaps.size > 64) this.gaps.delete(this.gaps.values().next().value);
+      }
+      this.lastSeq = seq;
+    }
     if (game.preparedMatch) {
       ++this.stats.byLine;
       if (game.replyWaitMs === undefined) ++this.stats.onTime;

@@ -28,13 +28,13 @@ function harness() {
   const context = vm.createContext({ state, performance: { now: () => now },
     HTMLMediaElement: { HAVE_METADATA: 1, HAVE_FUTURE_DATA: 3 }, clientNowUs: () => now * 1000,
     setDeviceMusicStatus() {}, updateSongProgressView() {}, keepDeviceMusicPlaying() {},
-    clearPitchQueue() {}, clearInterval() {}, clearTimeout() {} });
+    resetPitchPlans() {}, clearInterval() {}, clearTimeout() {} });
   vm.runInContext([
     section('const deviceMusicOutputLeadSec', 'const deviceMusicDecoderTimeoutMs'),
     app.match(/const songMediaDiscontinuityThresholdSec = .*?;/)[0],
     section('function noteSongDurationFromMessage(', 'function currentSongProgressSnapshot('),
     section('function pauseDeviceMusicBuffered(', 'function findSongForDeviceMusic('),
-    section('function deviceMusicTargetKey(', 'function clearPitchQueue('),
+    section('function deviceMusicTargetKey(', 'function resetPitchPlans('),
     section('function currentGameAudioPositionSec(', 'function updateLyricSyncPoints('),
     section('function updateSongMediaAnchor(', 'function deviceMusicReadyLabel('),
     section('function clampDeviceMusicPosition(', 'function startDeviceMusicSync('),

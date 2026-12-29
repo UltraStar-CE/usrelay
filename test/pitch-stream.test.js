@@ -33,28 +33,9 @@ function scored(samples, seq, gate, timed = true) {
     ...analyzePitch(samples, gate, 0.1, true)};
 }
 
-test('phone fallback follows each full PCM window and timestamps its centre', () => {
-  const {packets, pcm} = capture(44100, 0.3);
-  const stream = new PitchStream(false);
-  for (const [i, frame] of packets.entries()) {
-    const end = (i + 1) * 480;
-    const result = stream.push({...frame, clientEndMs:frame.captureEndSeconds * 1000, gate:2});
-    if (end < 4096) { assert.equal(result, undefined); continue; }
-    const reference = analyzePitch(pcm.slice(end - 4096, end), 2, 0.1, false);
-    assert.equal(result.f0Cents, 3600 + reference.toneAbs * 100);
-    const short = analyzePitch(pcm.slice(end - 3072, end - 1024), 2, 0.1, false);
-    assert.equal(result.shortCents, 3600 + short.toneAbs * 100);
-    assert.equal(result.clientAudioUs, Math.round((end - 2048) * 1e6 / 48000));
-    assert.equal(result.durUs, 10000);
-  }
-  assert.equal(stream.push({...packets[0], captureEpoch:2, gate:2}), undefined);
-  for (const frame of packets.slice(1,9)) stream.push({...frame, captureEpoch:2, gate:1});
-  assert.equal(stream.push({...packets[9], captureEpoch:2, gate:1}).voiced, false);
-});
-
 test('select by host timestamps across ring wrap, revise predictions and reject wrong cursors', () => {
   const {packets, pcm} = capture(48000, 5.6);
-  const stream = new PitchStream(true);
+  const stream = new PitchStream();
   const answers = [];
   stream.onPrepared = value => answers.push(value);
   const start = 261655;
@@ -82,6 +63,10 @@ test('select by host timestamps across ring wrap, revise predictions and reject 
   assert.equal(stats.different, 1);
   assert.deepEqual(stats.firstDifference.fields, ['endSample']);
   assert.equal(stats.missed, 1);
+  const retry = {...first, seq:3};
+  assert.equal(stream.compare(retry).missed, 0);
+  assert.equal(stream.compare(retry), undefined);
+  assert.equal(stream.stats.matched, 3);
   assert.equal(stream.compare(request(4096,4096,5)).unmatched, 1);
   stream.push({...packets[0], captureEpoch:14});
   assert.equal(stream.compare({...first, seq:6}).unmatched, 2);
@@ -89,7 +74,7 @@ test('select by host timestamps across ring wrap, revise predictions and reject 
 
 test('one beat can have simultaneous interpolated, snapped and recalibrated requests', () => {
   const replies = [];
-  const stream = new PitchStream(true, reply => replies.push(reply));
+  const stream = new PitchStream(reply => replies.push(reply));
   const plan = {beat:17, count:2048, threshold:0.1, measureBoost:false, targetEndUs:93000};
   stream.schedule({...plan, requestId:1});
   stream.schedule({...plan, requestId:2, snapped:true});
@@ -100,7 +85,7 @@ test('one beat can have simultaneous interpolated, snapped and recalibrated requ
 });
 
 test('updating the final window keeps the other pending beats intact', () => {
-  const stream = new PitchStream(true);
+  const stream = new PitchStream();
   const replies = [];
   stream.onPrepared = reply => replies.push(reply);
   const plan = {count:2048, threshold:0.1, measureBoost:false, targetEndUs:90000};
@@ -115,7 +100,7 @@ test('updating the final window keeps the other pending beats intact', () => {
 
 test('FIFO uses the earlier game cursor, restores lost packets and includes partial edge gates', () => {
   const {packets, pcm} = capture(48000, 0.4);
-  const stream = new PitchStream(true);
+  const stream = new PitchStream();
   for (const [i, frame] of packets.entries())
     stream.push({...frame, captureEpoch:8, gate:i===11?2:1, captureEndHostUs:10000*(i+1)});
   const end = 20*480;
@@ -130,13 +115,13 @@ test('FIFO uses the earlier game cursor, restores lost packets and includes part
   assert.equal(stream.compare({...scored(samples,4,2,false), captureEpoch:9, endSample:end}).unmatched,1);
 });
 
-test('only opt-in PCM starts comparisons, fallback starts CAMDF, failure leaves PCM running', () => {
+test('only opt-in PCM starts comparisons, unsupported games leave the detector off, failure leaves PCM running', () => {
   const app = source('app.js');
   for (const enabled of [false,true]) {
     const state = {p2p:{}, slot:1}, sent = [], output = {};
     const ctx = vm.createContext({state, viewQuery:new URLSearchParams('pitchDebug=' + Number(enabled)),
-      appVersion:'test', nativeAudioActive:()=>true, $:()=>output, clearPitchQueue(){},
-      sendRelay:m => sent.push(m.enabled), Worker:class {
+      appVersion:'test', nativeAudioActive:()=>true, $:()=>output, resetPitchPlans(){},
+      sendRelay:m => sent.push(m.enabled ?? m.requestId), Worker:class {
         postMessage(m) {this.init = m;}
         terminate() {this.closed = true;}
       }});
@@ -146,7 +131,15 @@ test('only opt-in PCM starts comparisons, fallback starts CAMDF, failure leaves 
     assert.equal(Boolean(state.pitchWorker), enabled);
     if (enabled) {
       const worker = state.pitchWorker;
-      assert.equal(worker.init.debug, true);
+      assert.equal(worker.init.type, 'start');
+      const direct = [];
+      state.p2p.pitch = {readyState:'open', bufferedAmount:0, send:s => direct.push(JSON.parse(s))};
+      const reply = requestId => worker.onmessage({data:{type:'audio.pitch.prepared', requestId}});
+      reply(-1);
+      reply(1);
+      state.p2p.pitch.readyState = 'closed';
+      reply(-2);
+      assert.deepEqual(direct, [{type:'audio.pitch.prepared',requestId:-1}]);
       worker.onerror();
       assert.ok(worker.closed);
       assert.equal(state.rawPcmV1, true);
@@ -154,32 +147,7 @@ test('only opt-in PCM starts comparisons, fallback starts CAMDF, failure leaves 
     }
     ctx.setMicrophoneCapabilities({type:'host.resumed', rawPcmV1:false});
     ctx.configurePitchWorker();
-    assert.equal(state.pitchWorker.init.debug, false);
-    assert.deepEqual(sent, enabled ? [true,false] : []);
+    assert.ok(!state.pitchWorker);
+    assert.deepEqual(sent, enabled ? [true,1,false] : []);
   }
-});
-
-test('fallback batch carries both centred decisions and explicit silence, PCM sends no pitch', () => {
-  const app = source('app.js');
-  const sent = [];
-  const state = {slot:1, songSeq:7, gameState:'singing', ws:{readyState:1}, p2p:{},
-    pitchLastFlushMs:0, pitchFramesSent:0, pitchQueue:[]};
-  const ctx = vm.createContext({state, WebSocket:{OPEN:1}, performance:{now:()=>200},
-    maxPitchQueueAgeSec:0.5, rawSongPositionSec:(us=200000)=>us/1e6,
-    applyLyricSyncPoint(){}, updateMicTransportStatus(){}, clearPitchQueue(){state.pitchQueue=[];},
-    send:m=>sent.push(m)});
-  vm.runInContext(app.slice(app.indexOf('function flushPitchBatch('), app.indexOf('function loadImageFromUrl(')), ctx);
-  const silent = {seq:1, clientAudioUs:100000, durUs:10000, f0Cents:0, shortCents:7200,
-    rmsDb:-30, voiced:false};
-  state.pitchQueue.push(silent, {...silent, seq:2, clientAudioUs:110000, voiced:true, f0Cents:6900});
-  ctx.flushPitchBatch();
-  assert.equal(sent[0].camdfV1, true);
-  assert.equal(sent[0].baseSongTimeUs, 100000);
-  assert.deepEqual(structuredClone(sent[0].frames), [[0,0,-300,255,0,7200],[10000,6900,-300,255,1,7200]]);
-  state.rawPcmV1 = true;
-  state.pitchLastFlushMs = 0;
-  state.pitchQueue.push(silent);
-  ctx.flushPitchBatch();
-  assert.equal(sent.length, 1);
-  assert.equal(state.pitchQueue.length, 0);
 });

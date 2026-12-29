@@ -128,14 +128,8 @@ The native game remains responsible for pitch, scoring and timing.
 
 ### Phone pitch and comparison
 
-When a game lacks `rawPcmV1`, the full client runs CAMDF on the same mono
-48 kHz signed 16-bit stream. Each `pitch.batch` with `camdfV1: true` contains
-compact rows `[offsetUs, cents, rmsTenthsDb, 255, voiced, shortCents]`.
-Offsets from `baseSongTimeUs` identify window centres in song time. The two
-pitch values are from 4096 and 2048 samples centred together every 10 ms.
-Zero cents means unvoiced for that window. Older receivers can read the first
-five fields. Losing a direct connection still falls back to relayed PCM when
-the game supports PCM.
+Phone microphones require `rawPcmV1`. Losing a direct connection falls back
+to relayed PCM with the same detector, clock and sample selection.
 
 For live diagnostics, open the full client with `?view=full&pitchDebug=1`.
 When the host advertises `pitchDebugV1`, an assigned microphone may send
@@ -161,11 +155,19 @@ line or rest. A missing reply never removes points.
 For timed input, the host may send an advance `audio.pitch.window` with
 beat, count, targetEndUs, threshold and measureBoost for the assigned slot.
 The worker uses the same host-clock microphone packet stamps as UAP1. It
-echoes the relay's connection-local requestId in `audio.pitch.prepared`.
+echoes the requestId in `audio.pitch.prepared`.
 Each request permits one reply. Rechecks and packet-boundary revisions for
 the same beat can coexist and arrive in either order.
-The relay supplies the owner, slot and requested length. At most 64 pending
-windows are retained per consenting connection. These replies never score.
+The host uses the reliable, ordered `usce-pitch-v1` channel on the microphone
+peer connection when direct audio is arriving. The receiver assigns negative
+request IDs and binds replies to the original owner, slot and window.
+The browser acknowledges each direct result with `audio.pitch.ack` and its
+sequence number. The receiver tracks up to 64 outstanding messages per slot.
+On channel closure or timeout (100 ms after send or the requested window end,
+whichever is later), the host resends unanswered requests and unacknowledged
+results through the relay. The relay uses positive request IDs and supplies
+the owner, slot and requested length. Result sequences suppress duplicates
+across both routes. These replies never score.
 
 Each result includes slot, playerId, per-slot seq, beat, count, timed, gate,
 threshold, measureBoost, toneAbs, valid, recoverableTone, aboveHalf and peak.

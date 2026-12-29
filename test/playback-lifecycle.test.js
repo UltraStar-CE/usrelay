@@ -20,7 +20,7 @@ function harness() {
     digitalCalibration:new DigitalCalibration({send(){},startWave(){},stopWave(){}}),
     clearTimeout: id => cleared.push(id), clearInterval: id => cleared.push(id),
     isDeviceMusicErrorStatus: () => false, setDeviceMusicStatus() {},
-    resetSongMediaClock() {}, clearPitchQueue() {}, updateGameStateView() {}, logLine() {},
+    resetSongMediaClock() {}, resetPitchPlans() {}, updateGameStateView() {}, logLine() {},
     renderLockGameInfo() {}, URL: { revokeObjectURL() {} }
   });
   vm.runInContext(app.slice(app.indexOf('function stopDeviceMusic('), app.indexOf('function pauseDeviceMusicBuffered(')) +

@@ -41,7 +41,6 @@ let joinAttempts = new Map();
 let generations;
 const previewRequests = new Map();
 let mediaBudget = new MediaBudget();
-const pitchRelayStats = new Map();
 const clientLogs = [];
 
 const webAppAliases = new Map([
@@ -423,8 +422,7 @@ function publicRoom(room) {
       slot: player.slot,
       role: player.role,
       micDelayMs: player.micDelayMs || 0,
-      connected: Boolean(player.conn && !player.conn.closed),
-      pitch: publicPitchStats(room, player)
+      connected: Boolean(player.conn && !player.conn.closed)
     })),
     controllerPlayerId: room.controllerPlayerId,
     gameState: room.gameState,
@@ -455,11 +453,6 @@ function publicP2pConfig(room) {
     peerMediaV1: Boolean(room?.capabilities?.includes('peerMediaV1')),
     iceServers
   };
-}
-
-function publicPitchStats(room, player) {
-  const stats = pitchRelayStats.get(`${room.roomId}:${player.playerId}`);
-  return stats ? { ...stats } : { batches: 0, frames: 0 };
 }
 
 function playlistAutomationPayload(room) {
@@ -886,9 +879,6 @@ function removeRoom(room, reason) {
   roomsById.delete(room.roomId);
   roomsByCode.delete(room.displayCode);
   if (!roomsById.size) generations?.retire(generation);
-  for (const key of pitchRelayStats.keys()) {
-    if (key.startsWith(`${room.roomId}:`)) pitchRelayStats.delete(key);
-  }
   for (const player of room.players.values()) {
     player.conn?.sendJson({ type: 'error', protocol: protocolVersion, code: 'room.closed', reason });
     player.conn?.close();
@@ -3180,14 +3170,8 @@ async function handleClientMessage(conn, msg) {
     return;
   }
 
-  if (msg.type === 'pitch.batch') {
-    if (!Array.isArray(msg.frames) || msg.frames.length > 64) {
-      conn.sendJson({ type: 'error', protocol: protocolVersion, code: 'pitch.bad_batch' });
-      return;
-    }
-  }
 
-  if (['client.ready', 'settings.update', 'control.command', 'pitch.batch', 'clock.sync.ping'].includes(msg.type)) {
+  if (['client.ready', 'settings.update', 'control.command', 'clock.sync.ping'].includes(msg.type)) {
     if (msg.type === 'settings.update') {
       player.micDelayMs = micDelayFromSettings(msg.settings, player.micDelayMs);
       updateRoomGameState(room);
@@ -3214,28 +3198,6 @@ async function handleClientMessage(conn, msg) {
         micDelayMs: player.micDelayMs || 0,
         playerDelayMs: player.micDelayMs || 0
       };
-    }
-    if (msg.type === 'pitch.batch') {
-      forwarded.slot = player.slot;
-      forwarded.playerSlot = player.slot;
-      forwarded.role = player.role;
-      const statKey = `${room.roomId}:${player.playerId}`;
-      const stats = pitchRelayStats.get(statKey) || { batches: 0, frames: 0 };
-      const frames = Array.isArray(msg.frames) ? msg.frames : [];
-      stats.batches += 1;
-      stats.frames += frames.length;
-      pitchRelayStats.set(statKey, stats);
-      if (stats.batches === 1 || stats.batches % 100 === 0) {
-        log('pitch.relayed', {
-          roomId: room.roomId,
-          playerId: player.playerId,
-          slot: player.slot,
-          role: player.role,
-          songSeq: msg.songSeq,
-          batches: stats.batches,
-          frames: stats.frames
-        });
-      }
     }
     room.host?.sendJson(forwarded);
     return;
