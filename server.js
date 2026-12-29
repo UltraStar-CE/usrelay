@@ -1633,11 +1633,19 @@ function setPitchDebug(player, enabled) {
   const {host, roomId} = conn.room;
   const sent = host?.sendJson({type:'audio.pitch.debug', protocol:protocolVersion, roomId,
     playerId, slot, enabled});
+  conn.pitchPlans = new Map();
   conn.pitchDebugSlot = enabled && sent !== false ? slot : 0;
 }
 
 function stopPitchDebug(player) {
   if (player.conn?.pitchDebugSlot) setPitchDebug(player, false);
+}
+
+function validPitchDecision(msg) {
+  const within = (value, min, max) => Number.isInteger(value) && value >= min && value <= max;
+  return within(msg.gate, 0, 3) && typeof msg.valid === 'boolean' && typeof msg.aboveHalf === 'boolean' &&
+    within(msg.toneAbs, -1, 48) && within(msg.recoverableTone, -1, 11) && within(msg.peak, 0, 32768) &&
+    within(msg.hash, 0, 0xffffffff) && within(msg.tail, 0, 0xffffffff);
 }
 
 function deliverPitchResult(room, msg) {
@@ -1646,16 +1654,34 @@ function deliverPitchResult(room, msg) {
   const player = room.players.get(playerId);
   if (!canDebugPitch(room, player) || player.slot !== slot || player.conn.pitchDebugSlot !== slot) return;
   const integer = (value, min, max) => Number.isInteger(value) && value >= min && value <= max;
-  if (![2048,4096].includes(count) || !integer(gate, 0, 3) ||
+  if (![2048,4096].includes(count) || !Number.isSafeInteger(beat) ||
       !Number.isFinite(threshold) || threshold < 0 || threshold > 1 ||
-      typeof measureBoost !== 'boolean' || typeof valid !== 'boolean' || typeof aboveHalf !== 'boolean' ||
-      !integer(toneAbs, -1, 48) || !integer(recoverableTone, -1, 11) || !integer(peak, 0, 32768) ||
-      !integer(hash, 0, 0xffffffff) || !integer(tail, 0, 0xffffffff) ||
-      !Number.isSafeInteger(beat) || !Number.isSafeInteger(seq) || seq <= 0 ||
-      typeof timed !== 'boolean') return;
+      typeof measureBoost !== 'boolean') return;
+  const {targetEndUs, endSample, captureEpoch, snapped, missingPackets} = msg;
+  const timing = {};
+  if (msg.type === 'audio.pitch.window' || (timed && targetEndUs !== undefined)) {
+    if (!Number.isSafeInteger(targetEndUs) || targetEndUs <= 0) return;
+    timing.targetEndUs = targetEndUs;
+  }
+  if (msg.type === 'audio.pitch.window') {
+    const plans = player.conn.pitchPlans;
+    if (plans.size >= 16) plans.delete(plans.keys().next().value);
+    plans.set(beat, {targetEndUs,count});
+    player.conn.sendJson({type:msg.type, protocol:protocolVersion, playerId,slot,count,beat,
+      threshold,measureBoost,targetEndUs});
+    return;
+  }
+  if (captureEpoch !== undefined) {
+    if (!integer(captureEpoch, 1, 0xffffffff) || !integer(endSample, 0, 0xffffffff) ||
+        (timed ? typeof snapped !== 'boolean' || !timing.targetEndUs : !integer(missingPackets, 0, 511))) return;
+    Object.assign(timing, {captureEpoch,endSample}, timed ? {snapped} : {missingPackets});
+  }
+  if (!validPitchDecision(msg) || !Number.isSafeInteger(seq) || seq <= 0 || typeof timed !== 'boolean') return;
+  player.conn.pitchPlans.delete(beat);
+  if (timed && msg.preparedMatch === true) timing.preparedMatch = true;
   // Never replay results or forward unrelated fields such as microphone samples.
   player.conn.sendJson({type:'audio.pitch.result', protocol:protocolVersion, playerId,slot,count,gate,
-    threshold,measureBoost,valid,toneAbs,recoverableTone,aboveHalf,peak,hash,tail,beat,seq,timed});
+    threshold,measureBoost,valid,toneAbs,recoverableTone,aboveHalf,peak,hash,tail,beat,seq,timed,...timing});
 }
 
 function handleHostMessage(conn, msg) {
@@ -1888,7 +1914,7 @@ function handleHostMessage(conn, msg) {
     return;
   }
 
-  if (msg.type === 'audio.pitch.result') {
+  if (msg.type === 'audio.pitch.result' || msg.type === 'audio.pitch.window') {
     if (conn === room.host) deliverPitchResult(room, msg);
     return;
   }
@@ -2627,6 +2653,21 @@ async function handleClientMessage(conn, msg) {
     player.lastHeartbeatMs = player.lastSeenMs;
     conn.sendJson({type:'client.heartbeat.ack', protocol:protocolVersion,
       clientSendUs:Number.isFinite(msg.clientSendUs) ? msg.clientSendUs : null});
+    return;
+  }
+
+  if (msg.type === 'audio.pitch.prepared') {
+    // At most one reply to an outstanding host request. Never accept a client-supplied identity.
+    const {beat,targetEndUs,captureEpoch,endSample,gate,valid,toneAbs,recoverableTone,aboveHalf,peak,hash,tail} = msg;
+    if (!canDebugPitch(room, player) || conn.pitchDebugSlot !== player.slot ||
+        !Number.isSafeInteger(targetEndUs) || conn.pitchPlans.get(beat)?.targetEndUs !== targetEndUs ||
+        !Number.isInteger(captureEpoch) || captureEpoch < 1 || captureEpoch > 0xffffffff ||
+        !Number.isInteger(endSample) || endSample < 0 || endSample > 0xffffffff || !validPitchDecision(msg)) return;
+    const {count} = conn.pitchPlans.get(beat);
+    conn.pitchPlans.delete(beat);
+    room.host?.sendJson({type:msg.type, protocol:protocolVersion, roomId:room.roomId,
+      playerId:player.playerId, slot:player.slot, count,beat,targetEndUs,captureEpoch,endSample,
+      gate,valid,toneAbs,recoverableTone,aboveHalf,peak,hash,tail});
     return;
   }
 

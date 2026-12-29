@@ -44,7 +44,7 @@ const settingsKey = 'usdx.remote.settings.v1';
 const microphoneCalibrationKey = 'usdx.remote.microphoneCalibration.v1';
 const settingsVersion = 3;
 const tabKey = 'usdx.remote.tab.v1';
-const appVersion = 'v20261225-phone-camdf';
+const appVersion = 'v20261228-mic-windows';
 const micBoostAdvice = createMicBoostAdvice();
 let micBoostScoreBaseline;
 const phoneThreshold = createMicThreshold();
@@ -4296,6 +4296,7 @@ function resetSongMediaClock() {
 }
 
 function clearPitchQueue(reason = '') {
+  if (reason && state.rawPcmV1) state.pitchWorker?.postMessage({type:'reset'});
   if (!state.pitchQueue.length) return;
   state.pitchQueue = [];
   if (reason) micStatus.textContent = reason;
@@ -5960,7 +5961,7 @@ async function handleMessage(message) {
     pitchDebugStatus('Pitch comparison needs a connected full client with a microphone slot.');
     return;
   }
-  if (message.type === 'audio.pitch.result') {
+  if (message.type === 'audio.pitch.result' || message.type === 'audio.pitch.window') {
     if (state.rawPcmV1 && message.slot === state.slot && message.playerId === state.playerId)
       state.pitchWorker?.postMessage(message);
     return;
@@ -6822,7 +6823,8 @@ async function startMic() {
         if (singing && state.pitchWorker && (state.rawPcmV1 || Number.isFinite(clientEndMs))) {
           const gate = state.rawPcmV1 ? stamp?.micGate ?? 0 :
             classifyMicPacket(frame.peak, hostClockEstimateUs(clientEndMs * 1000));
-          state.pitchWorker.postMessage({packet, captureEpoch:frame.captureEpoch,
+          state.pitchWorker.postMessage({packet, captureEpoch:stamp?.captureEpoch ?? frame.captureEpoch,
+            captureEndHostUs:stamp?.captureEndHostUs,
             clientEndMs, gate});
         }
         if (state.rawPcmV1) micGestures.packet(packet);
@@ -6927,8 +6929,10 @@ function configurePitchWorker() {
     worker.onmessage = ({data}) => {
       if (state.pitchWorker !== worker || state.pitchSlot !== state.slot) return;
       if (!debug) return handlePitchFrame(data);
-      const {matched, different, unmatched, missed, firstDifference:d} = data;
+      if (data.type === 'audio.pitch.prepared') return sendRelay(data);
+      const {matched, different, unmatched, missed, timed, fifo, prepared, revised, firstDifference:d} = data;
       pitchDebugStatus(`Pitch: ${matched} equal, ${different} different, ${unmatched} unmatched, ${missed} missing.` +
+        ` Timed: ${timed}, FIFO: ${fifo}. Prepared: ${prepared}, revised: ${revised}, on time: ${data.onTime}.` +
         (d ? ` First difference on beat ${d.beat} (${d.count} samples): ${d.fields.join(', ')}. Game ${d.game.join(', ')}, phone ${d.phone.join(', ')}.` : ''));
     };
     worker.postMessage({type:'start', debug});

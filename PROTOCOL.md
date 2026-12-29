@@ -143,13 +143,29 @@ When the host advertises `pitchDebugV1`, an assigned microphone may send
 The game sends `audio.pitch.result` only for that microphone. The relay never
 broadcasts or replays results. Reassignment and reconnect require new opt-in.
 
+For timed input, the host may send an advance `audio.pitch.window` with
+beat, count, targetEndUs, threshold and measureBoost for the assigned slot.
+The worker uses the same host-clock microphone packet stamps as UAP1. It
+can return one `audio.pitch.prepared` per outstanding beat and targetEndUs.
+The relay supplies the owner, slot and requested length. At most 16 pending
+windows are retained per consenting connection. These replies never score.
+
 Each result includes slot, playerId, per-slot seq, beat, count, timed, gate,
 threshold, measureBoost, toneAbs, valid, recoverableTone, aboveHalf and peak.
+The cursor consists of captureEpoch and exclusive endSample (modulo 2^32).
+Timed reads carry targetEndUs and snapped (the receiver accepted a packet
+boundary before the next packet arrived). preparedMatch is true if the game
+already received an identical preview. FIFO reads carry missingPackets, a
+nine-bit mask of inserted silent packets, newest first. The phone selects
+timed windows using the final target and integer interpolation before checking
+the reference cursor. FIFO reads use the cursor directly. No phone playback
+position is needed.
+
 For each window, hash and tail start at zero and accumulate the unsigned
 16-bit sample patterns in order, multiplying the previous accumulator by 31
 and 65599 respectively before adding each sample, modulo 2^32. The worker
-searches about 5.46 seconds of in-memory audio, reconstructs the packet gate
-and compares decisions. It reports unmatched windows and sequence gaps
+retains about 5.46 seconds of in-memory audio, reconstructs the packet gate
+and compares the selected samples and decisions. It reports unmatched windows and sequence gaps
 separately. No second microphone stream or debug recording is created.
 
 ## Scope of follow-up integrations

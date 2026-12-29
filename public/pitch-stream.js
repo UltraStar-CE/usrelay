@@ -1,50 +1,48 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import {analyzePitch} from './usce-pitch.mjs';
 
-// Match a game-selected window at any sample offset, including short notes
-// and shifted retries. Prefix hashes avoid re-hashing 4096 samples per offset.
-const power = (base, n) => {
-  let value = 1;
-  for (let i = 0; i < n; ++i) value = Math.imul(value, base);
-  return value;
-};
+const digest = (samples, base) =>
+  samples.reduce((hash, sample) => (Math.imul(hash, base) + (sample & 0xffff)) >>> 0, 0);
 
 export class PitchStream {
-  constructor(debug) {
+  constructor(debug, onPrepared) {
+    this.onPrepared = onPrepared;
     this.debug = debug;
     const capacity = debug ? 262144 : 8192;
     this.mask = capacity - 1;
     this.pcm = new Int16Array(capacity);
     this.gates = new Uint8Array(debug ? 1024 : 32);
     if (debug) {
-      this.hash = new Uint32Array(capacity);
-      this.tail = new Uint32Array(capacity);
+      this.times = new Float64Array(this.gates.length);
+      this.plans = new Map();
     }
     this.end = 0;
-    this.stats = {matched:0, different:0, unmatched:0, missed:0};
+    this.stats = {matched:0, different:0, unmatched:0, missed:0, timed:0, fifo:0, prepared:0, revised:0, onTime:0};
   }
 
-  push({packet, captureEpoch, clientEndMs, gate}) {
+  push({packet, captureEpoch, captureEndHostUs, clientEndMs, gate}) {
     const header = new DataView(packet);
     if (header.getUint32(0, true) !== 0x31504155) return; // exclude calibration
     const offset = header.getUint32(16, true);
-    if (this.epoch !== captureEpoch || this.next !== offset) {
+    const sequence = header.getUint32(4, true);
+    if (this.epoch !== captureEpoch || this.next !== offset || this.sequence !== sequence) {
       this.end = 0;
-      if (this.debug) this.hash[0] = this.tail[0] = 0;
+      if (this.debug && this.epoch !== undefined) this.plans.clear();
     }
     this.epoch = captureEpoch;
     this.next = (offset + 480) >>> 0;
-    this.gates[(this.end / 480) & (this.gates.length - 1)] = gate;
-    for (let i = 0; i < 480; ++i) {
-      const sample = header.getInt16(20 + i * 2, true);
-      const index = this.end++ & this.mask;
-      this.pcm[index] = sample;
-      if (this.debug) {
-        this.hash[this.end & this.mask] = Math.imul(this.hash[index], 31) + (sample & 0xffff);
-        this.tail[this.end & this.mask] = Math.imul(this.tail[index], 65599) + (sample & 0xffff);
+    this.sequence = (sequence + 1) >>> 0;
+    const packetIndex = (this.end / 480) & (this.gates.length - 1);
+    this.gates[packetIndex] = gate;
+    for (let i = 0; i < 480; ++i) this.pcm[this.end++ & this.mask] = header.getInt16(20 + i * 2, true);
+    if (this.debug) {
+      this.times[packetIndex] = captureEndHostUs;
+      for (const plan of this.plans.values()) {
+        if (!plan.result && captureEndHostUs >= plan.targetEndUs) this.prepare(plan);
       }
+      return;
     }
-    if (this.debug || this.end < 4096) return;
+    if (this.end < 4096) return;
     // Older hosts have no beat-window requests. Timestamp the centre of each
     // complete 48 kHz window on the capture clock, independent of worker lag.
     const samples = this.samplesAt(this.end, 4096);
@@ -64,13 +62,13 @@ export class PitchStream {
       rmsDb:energy ? 10 * Math.log10(energy / (4096 * 32768 ** 2)) : -120};
   }
 
-  gateAt(end, count, timed) {
+  gateAt(end, count, timed, missing = 0) {
     // CaptureHistory ignores partial edge packets. The FIFO includes them.
     const start = timed ? Math.ceil((end - count) / 480) : Math.floor((end - count) / 480);
     const stop = timed ? Math.floor(end / 480) : Math.ceil(end / 480);
     let unknown = false, recoverable = false;
     for (let i = start; i < stop; ++i) {
-      const gate = this.gates[i & (this.gates.length - 1)];
+      const gate = (missing & (1 << (stop - 1 - i))) ? 0 : this.gates[i & (this.gates.length - 1)];
       if (gate === 2) return 2;
       unknown ||= gate === 0;
       recoverable ||= gate === 3;
@@ -84,29 +82,85 @@ export class PitchStream {
     return samples;
   }
 
+  schedule(request) {
+    if (!this.debug) return;
+    if (this.plans.size >= 16) this.plans.delete(this.plans.keys().next().value);
+    const plan = {...request, timed:true};
+    this.plans.set(plan.beat, plan);
+    this.prepare(plan);
+  }
+
+  prepare(plan) {
+    plan.result = this.analyze(plan);
+    if (plan.result) this.onPrepared?.({type:'audio.pitch.prepared', targetEndUs:plan.targetEndUs,
+      beat:plan.beat, captureEpoch:this.epoch, ...plan.result});
+  }
+
+  // Match CaptureHistory::read using the stamps actually sent with UAP1.
+  // Never look at the reference samples, pitch or checksum to choose a window.
+  timedEnd(target, snapped) {
+    const first = Math.max(0, Math.ceil((this.end - this.pcm.length) / 480));
+    const time = i => this.times[i & (this.times.length - 1)];
+    for (let i = this.end / 480 - 1; i >= first; --i) {
+      const delta = time(i) - target;
+      if (snapped) {
+        // The game accepted the preceding packet before the next arrived.
+        if (delta <= 0 && delta >= -7000) return (i + 1) * 480;
+      } else if (i > first && delta >= 0 && delta < 20000) {
+        const step = time(i) - time(i - 1);
+        if (step >= 4000 && step <= 20000 && delta < step)
+          return (i + 1) * 480 - Math.floor((delta * 480 + Math.floor(step / 2)) / step);
+      }
+    }
+  }
+
+  analyze(request) {
+    const {count, timed, targetEndUs, snapped, endSample, threshold, measureBoost, missingPackets = 0} = request;
+    if (!this.end || (request.captureEpoch !== undefined && request.captureEpoch !== this.epoch)) return;
+    // FIFO has no capture-time target. Use the actual host read cursor, even
+    // if several more packets were captured while the request was in flight.
+    if (!timed && endSample === undefined) return;
+    const end = timed ? this.timedEnd(targetEndUs, snapped) : this.end - ((this.next - endSample) >>> 0);
+    if (!(end >= count && end <= this.end && end - count >= this.end - this.pcm.length)) return;
+    const samples = this.samplesAt(end, count);
+    if (missingPackets) {
+      for (let i = 0; i < 9; ++i) {
+        if (missingPackets & (1 << i))
+          samples.fill(0, Math.max(0, count - (i+1)*480), Math.max(0, count - i*480));
+      }
+    }
+    const gate = this.gateAt(end, count, timed, missingPackets);
+    return {endSample:(this.next - (this.end - end)) >>> 0, gate,
+      hash:digest(samples, 31), tail:digest(samples, 65599),
+      ...analyzePitch(samples, gate, threshold, measureBoost)};
+  }
+
   compare(game) {
-    const {seq, count, beat, threshold, measureBoost} = game;
+    const {seq, count, beat} = game;
     if (!this.debug || ![2048,4096].includes(count) || seq <= this.lastSeq) return;
     if (this.lastSeq) this.stats.missed += seq - this.lastSeq - 1;
     this.lastSeq = seq;
-    const a = power(31, count), b = power(65599, count);
-    const first = Math.max(0, this.end - this.mask) + count;
-    let found, decision;
-    for (let end = this.end; end >= first; --end) {
-      const from = (end - count) & this.mask, to = end & this.mask;
-      if (((this.hash[to] - Math.imul(this.hash[from], a)) >>> 0) !== game.hash ||
-          ((this.tail[to] - Math.imul(this.tail[from], b)) >>> 0) !== game.tail) continue;
-      // Silence and other repeated samples can have multiple valid offsets.
-      found = end;
-      decision = this.gateAt(end, count, game.timed);
-      if (decision === game.gate) break;
+    if (game.preparedMatch) ++this.stats.onTime;
+    const plan = this.plans.get(beat);
+    this.plans.delete(beat);
+    let phone;
+    if (plan?.result && game.timed && game.captureEpoch === this.epoch) {
+      // Playback drift, seeks, short-window recovery and loss may change the
+      // request. Re-evaluate the final time against retained mic samples.
+      const end = this.timedEnd(game.targetEndUs, game.snapped);
+      if (end !== undefined && plan.result.endSample === ((this.next - (this.end - end)) >>> 0) &&
+          plan.count === count && plan.threshold === game.threshold && plan.measureBoost === game.measureBoost) {
+        ++this.stats.prepared;
+        phone = plan.result;
+      } else ++this.stats.revised;
     }
-    if (!found) {
+    phone ??= this.analyze(game);
+    if (!phone || game.endSample === undefined || !game.captureEpoch) {
       ++this.stats.unmatched;
       return this.stats;
     }
-    const samples = this.samplesAt(found, count);
-    const phone = {gate:decision, ...analyzePitch(samples, decision, threshold, measureBoost)};
+    if (game.timed) ++this.stats.timed;
+    else ++this.stats.fifo;
     const fields = Object.keys(phone).filter(key => phone[key] !== game[key]);
     if (fields.length) {
       ++this.stats.different;

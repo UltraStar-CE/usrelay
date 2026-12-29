@@ -41,6 +41,22 @@ test('pitch diagnostics are private to the consenting connection and its current
   assert.equal(host.received(debug.type).length, 0);
   await generation.client(phone, {...debug, playerId:'forged', slot:1, peak:1000});
   assert.deepEqual(host.received(debug.type), [{...debug, roomId, playerId, slot}]);
+  const request = {type:'audio.pitch.window',protocol:1,playerId,slot,count:2048,beat:23,
+    targetEndUs:19000901,threshold:0.1,measureBoost:true};
+  generation.host(host, {...request, targetEndUs:-5});
+  generation.host(host, {...request, pcm:'never forward'});
+  assert.deepEqual(phone.received(request.type), [request]);
+  assert.deepEqual(observer.received(request.type), []);
+  const answer = {type:'audio.pitch.prepared',protocol:1,beat:23,targetEndUs:request.targetEndUs,
+    captureEpoch:1,endSample:8000,gate:2,valid:true,toneAbs:33,recoverableTone:-1,
+    peak:21000,aboveHalf:true,hash:415,tail:2500};
+  await generation.client(other, answer);
+  await generation.client(phone, {...answer, targetEndUs:19000902});
+  await generation.client(phone, {...answer, hash:-1});
+  assert.equal(host.received(answer.type).length, 0);
+  await generation.client(phone, {...answer,slot:1,playerId:'other',pcm:'never forward'});
+  await generation.client(phone, answer);
+  assert.deepEqual(host.received(answer.type), [{...answer,roomId,playerId,slot,count:2048}]);
   for (const invalid of [{slot:1}, {count:4000}, {gate:4}, {hash:-1}, {seq:0}, {valid:1}]) {
     generation.host(host, {...result, ...invalid});
   }

@@ -52,24 +52,52 @@ test('phone fallback follows each full PCM window and timestamps its centre', ()
   assert.equal(stream.push({...packets[9], captureEpoch:2, gate:1}).voiced, false);
 });
 
-test('debug matches unaligned windows across ring wrap and distinguishes gates, errors and loss', () => {
+test('select by host timestamps across ring wrap, revise predictions and reject wrong cursors', () => {
   const {packets, pcm} = capture(48000, 5.6);
   const stream = new PitchStream(true);
+  const answers = [];
+  stream.onPrepared = value => answers.push(value);
   const start = 261655;
-  for (const [i, frame] of packets.entries()) {
-    assert.equal(stream.push({...frame, gate:i === Math.floor(start / 480) ? 2 : 3}), undefined);
-  }
-  const long = pcm.slice(start, start+4096), short = pcm.slice(start, start+2048);
-  assert.equal(stream.compare(scored(long, 1, 3)).matched, 1);
-  assert.equal(stream.compare(scored(short, 2, 2, false)).matched, 2);
-  assert.equal(stream.compare(scored(short, 2, 2, false)), undefined);
-  const stats = stream.compare({...scored(long, 4, 3), peak:123});
+  const time = end => Math.round(end / 48 * 1000);
+  const request = (end, count, seq) => ({...scored(pcm.slice(end-count,end), seq, 3),
+    targetEndUs:time(end), captureEpoch:13, endSample:end, snapped:false});
+  const first = request(start+4096,4096,1);
+  stream.schedule(first);
+  for (const [i, frame] of packets.entries())
+    stream.push({...frame, captureEpoch:13, captureEndHostUs:time((i+1)*480), gate:i === Math.floor(start / 480) ? 2 : 3});
+  assert.equal(answers.length, 1);
+  assert.equal(answers[0].endSample, first.endSample);
+  assert.equal(answers[0].toneAbs, first.toneAbs);
+  assert.equal(stream.compare(first).matched, 1);
+  assert.equal(stream.stats.prepared, 1);
+  stream.schedule(first);
+  assert.equal(stream.compare(request(start+4100,4096,2)).matched, 2);
+  assert.equal(stream.stats.revised, 1);
+  assert.equal(stream.compare(first), undefined);
+  const stats = stream.compare({...first, seq:4, endSample:first.endSample+1});
   assert.equal(stats.different, 1);
-  assert.deepEqual(stats.firstDifference.fields, ['peak']);
+  assert.deepEqual(stats.firstDifference.fields, ['endSample']);
   assert.equal(stats.missed, 1);
-  assert.equal(stream.compare(scored(pcm.slice(0,4096), 5, 2)).unmatched, 1);
-  stream.push({...packets[0], captureEpoch:2});
-  assert.equal(stream.compare(scored(long, 6, 3)).unmatched, 2);
+  assert.equal(stream.compare(request(4096,4096,5)).unmatched, 1);
+  stream.push({...packets[0], captureEpoch:14});
+  assert.equal(stream.compare({...first, seq:6}).unmatched, 2);
+});
+
+test('FIFO uses the earlier game cursor, restores lost packets and includes partial edge gates', () => {
+  const {packets, pcm} = capture(48000, 0.4);
+  const stream = new PitchStream(true);
+  for (const [i, frame] of packets.entries())
+    stream.push({...frame, captureEpoch:8, gate:i===11?2:1, captureEndHostUs:10000*(i+1)});
+  const end = 20*480;
+  const samples = pcm.slice(end-4096, end);
+  samples.fill(0,4096-960,4096-480);
+  assert.equal(stream.compare({...scored(samples,1,2,false), captureEpoch:8, endSample:end, missingPackets:2}).matched,1);
+  assert.equal(stream.stats.fifo,1);
+  assert.equal(stream.compare({...scored(pcm.slice(end-2048,end),2,1), captureEpoch:8,
+    endSample:end, targetEndUs:205500, snapped:true}).matched,2);
+  assert.equal(stream.compare({...scored(pcm.slice(end-2048,end),3,1), captureEpoch:8,
+    endSample:end, targetEndUs:205500, snapped:false}).different,1);
+  assert.equal(stream.compare({...scored(samples,4,2,false), captureEpoch:9, endSample:end}).unmatched,1);
 });
 
 test('only opt-in PCM starts comparisons, fallback starts CAMDF, failure leaves PCM running', () => {
