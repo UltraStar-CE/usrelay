@@ -84,16 +84,17 @@ export class PitchStream {
 
   schedule(request) {
     if (!this.debug) return;
-    if (!this.plans.has(request.beat) && this.plans.size >= 64) this.plans.delete(this.plans.keys().next().value);
+    const key = request.requestId ?? request.beat;
+    if (!this.plans.has(key) && this.plans.size >= 64) this.plans.delete(this.plans.keys().next().value);
     const plan = {...request, timed:true};
-    this.plans.set(plan.beat, plan);
+    this.plans.set(key, plan);
     this.prepare(plan);
   }
 
   prepare(plan) {
     plan.result = this.analyze(plan);
     if (plan.result) this.onPrepared?.({type:'audio.pitch.prepared', targetEndUs:plan.targetEndUs,
-      beat:plan.beat, captureEpoch:this.epoch, ...plan.result});
+      requestId:plan.requestId, beat:plan.beat, captureEpoch:this.epoch, ...plan.result});
   }
 
   // Match CaptureHistory::read using the stamps actually sent with UAP1.
@@ -144,8 +145,18 @@ export class PitchStream {
       ++this.stats.byLine;
       if (game.replyWaitMs === undefined) ++this.stats.onTime;
     }
-    const plan = this.plans.get(beat);
-    this.plans.delete(beat);
+    let plan;
+    for (const candidate of this.plans.values()) {
+      if (candidate.beat !== beat) continue;
+      if (candidate.targetEndUs === game.targetEndUs && candidate.count === count &&
+          !!candidate.snapped === !!game.snapped && candidate.threshold === game.threshold &&
+          candidate.measureBoost === game.measureBoost) {
+        plan = candidate;
+        break;
+      }
+      if (candidate.requestId === undefined) plan = candidate;
+    }
+    if (plan) this.plans.delete(plan.requestId ?? beat);
     let phone;
     if (plan?.result && game.timed && game.captureEpoch === this.epoch) {
       // Playback drift, seeks, short-window recovery and loss may change the

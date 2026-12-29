@@ -87,6 +87,18 @@ test('select by host timestamps across ring wrap, revise predictions and reject 
   assert.equal(stream.compare({...first, seq:6}).unmatched, 2);
 });
 
+test('one beat can have simultaneous interpolated, snapped and recalibrated requests', () => {
+  const replies = [];
+  const stream = new PitchStream(true, reply => replies.push(reply));
+  const plan = {beat:17, count:2048, threshold:0.1, measureBoost:false, targetEndUs:93000};
+  stream.schedule({...plan, requestId:1});
+  stream.schedule({...plan, requestId:2, snapped:true});
+  stream.schedule({...plan, requestId:3, targetEndUs:103000});
+  for (const [i, frame] of capture(48000, 0.12).packets.entries())
+    stream.push({...frame, captureEpoch:1, captureEndHostUs:10000*(i+1), gate:2});
+  assert.deepEqual(replies.map(r => [r.requestId, r.endSample]), [[1,4464],[2,4320],[3,4944]]);
+});
+
 test('updating the final window keeps the other pending beats intact', () => {
   const stream = new PitchStream(true);
   const replies = [];
