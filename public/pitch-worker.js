@@ -5,9 +5,11 @@ import {PitchStream} from './pitch-stream.js';
 let stream;
 self.onmessage = ({data}) => {
   if (data.type === 'start') {
-    stream = new PitchStream(data.debug);
+    stream = new PitchStream(data.debug, result => self.postMessage(result));
     return;
   }
+  if (data.type === 'audio.pitch.window') return stream.schedule(data);
+  if (data.type === 'reset') return stream.plans.clear();
   const result = data.type === 'audio.pitch.result' ? stream.compare(data) : stream.push(data);
   if (result) self.postMessage(result);
 };
