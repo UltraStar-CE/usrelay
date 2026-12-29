@@ -41,6 +41,49 @@ test('auto threshold uses the two percentiles, ignores overlap and waits for dat
   assert.equal(threshold.value, 25);
 });
 
+test('auto threshold never opens the mic for the Galaxy noise floor alone', () => {
+  const threshold = createMicThreshold();
+  for (let i = 0; i < 500; ++i) {
+    const peak = (i % 3 + 1) * 2 / 32768;
+    threshold.observe(i % 5 ? 'singing' : 'rest', peak);
+    assert.equal(micGate(peak, threshold.value, true), 1);
+  }
+  threshold.reset();
+  for (let i = 0; i < 400; ++i) threshold.observe('singing', 0);
+  assert.equal(micGate(6 / 32768, threshold.value, true), 1);
+});
+
+test('a quiet voice above a measured quiet background can pass during the first line', () => {
+  const threshold = createMicThreshold();
+  for (let i = 0; i < 60; ++i) threshold.observe('ambient', 6 / 32768);
+  threshold.reset(true);
+  for (let i = 0; i < 30; ++i) threshold.observe('singing', 180 / 32768);
+  assert.equal(micGate(180 / 32768, threshold.value, true), 2);
+  assert.equal(micGate(6 / 32768, threshold.value, true), 1);
+  threshold.reset();
+  for (let i = 0; i < 60; ++i) threshold.observe('ambient', 180 / 32768);
+  threshold.reset(true);
+  for (let i = 0; i < 30; ++i) threshold.observe('singing', 180 / 32768);
+  assert.equal(micGate(180 / 32768, threshold.value, true), 1);
+});
+
+test('a late first attack can lower the gate, but a boost reset forgets the old background', () => {
+  const threshold = createMicThreshold();
+  const feed = (kind, n, peak) => {
+    for (let i = 0; i < n; ++i) threshold.observe(kind, peak);
+  };
+  feed('ambient', 30, 0.0002);
+  threshold.reset(true);
+  feed('singing', 24, 0.0002);
+  feed('singing', 1, 0.01);
+  assert.equal(threshold.value, 10);
+  feed('singing', 25, 0.005);
+  assert.equal(micGate(0.005, threshold.value, true), 2);
+  threshold.reset();
+  feed('singing', 100, 0.005);
+  assert.equal(threshold.value, 10);
+});
+
 test('manual gate allows quiet signal at zero and identifies when boost could pass a gate', () => {
   assert.equal(micThresholdPercent(33), 25);
   assert.equal(micThresholdPercent(-1), 0);
