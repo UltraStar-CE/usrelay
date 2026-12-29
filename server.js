@@ -1697,7 +1697,7 @@ function deliverPitchResult(room, msg) {
         integer(shift, -limit, limit) && integer(wait, 0, 500) &&
         integer(phrases, 0, 1000000) && integer(confidence, 0, 100))
       timing.alignment = {base, shift, limit, wait, phrases, confidence};
-    if (timing.alignment && integer(msg.alignment.reviewed, 0, 8))
+    if (timing.alignment && integer(msg.alignment.reviewed, 0, 64))
       timing.alignment.reviewed = msg.alignment.reviewed;
   }
   // Never replay results or forward unrelated fields such as microphone samples.
