@@ -26,8 +26,11 @@ function percentile(histogram, count, fraction) {
 }
 
 export function createMicThreshold() {
-  const singing = new Uint32Array(101);
-  const rest = new Uint32Array(101);
+  // Tenths of a percent keep quiet inputs distinct from digital silence.
+  const singing = new Uint32Array(1001);
+  const rest = new Uint32Array(1001);
+  const ambient = new Float32Array(50);
+  let ambientCount = 0;
   let sung = 0, rested = 0;
   let value = defaultMicThreshold;
   return {
@@ -36,19 +39,38 @@ export function createMicThreshold() {
       singing.fill(0);
       rest.fill(0);
       sung = rested = 0;
-      if (!keepThreshold) value = defaultMicThreshold;
+      if (!keepThreshold) {
+        ambientCount = 0;
+        value = defaultMicThreshold;
+      }
     },
     observe(kind, peak) {
       if (kind === null || !Number.isFinite(peak)) return;
-      const bin = Math.min(100, Math.max(0, Math.floor(peak * 100)));
+      if (kind === 'ambient') {
+        ambient[ambientCount++ % ambient.length] = peak;
+        return;
+      }
+      const bin = Math.min(1000, Math.max(0, Math.floor(peak * 1000)));
       if (kind === 'singing') { singing[bin]++; sung++; }
       else { rest[bin]++; rested++; }
+      // On a quiet mic, waiting several seconds for the first rests can
+      // discard the entire first line. Require a sustained rise above the
+      // preceding 250-500 ms. A late attack may leave the first few
+      // packets quiet, so retry during the first second of pitched notes.
+      if (kind === 'singing' && sung <= 100 && sung % 25 === 0 && ambientCount >= 25) {
+        const background = Math.max(...ambient.subarray(0, ambientCount)) * 1000;
+        const signal = percentile(singing, sung, 0.60);
+        if (signal >= 2 && signal < 10 * value && signal > 3 * background)
+          value = Math.max(1, Math.ceil(2 * background), Math.round(signal / 4)) / 10;
+      }
       // A packet represents 10 ms. Wait for evidence before using a percentile.
       if (sung < 200 || (rested < 50 && sung < 400)) return;
       if ((sung + rested) % 25) return;
       const voice = percentile(singing, sung, 0.10);
       const noise = rested >= 50 ? percentile(rest, rested, 0.90) : voice;
-      value = micThresholdPercent(noise < voice ? (noise + voice) / 2 : voice);
+      // Only a deliberate manual choice of 0% should pass every nonzero sample.
+      const target = noise < voice ? (noise + voice) / 2 : voice;
+      value = target < 10 ? Math.max(1, Math.round(target)) / 10 : micThresholdPercent(target / 10);
     }
   };
 }

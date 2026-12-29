@@ -1242,6 +1242,8 @@ function classifyMicPacket(peak, captureEndHostUs) {
   const lyrics = state.currentLyricsMessage;
   if ((state.rawPcmV1 && !state.phoneThresholdV1) || !Number.isFinite(peak)) return;
   const voice = lyrics && Number(lyrics.songSeq) === state.songSeq ? assignedLyricsVoice(lyrics) : null;
+  if (state.gameState !== 'singing' && state.settings.autoMicThreshold)
+    phoneThreshold.observe('ambient', peak);
   if (state.gameState === 'singing' && state.settings.autoMicThreshold &&
       Number.isFinite(voice?.thresholdShiftUs) && state.hostScoringStartUs) {
     const key = `${state.songSeq}:${state.slot}:${voice.track}`;
@@ -7279,7 +7281,7 @@ $('testAudioStartButton').addEventListener('click', startMic);
 $('stopAudioButton').addEventListener('click', stopMic);
 autoGainInput.addEventListener('change', () => setMicBoost(autoGainInput.checked));
 $('autoMicThresholdInput').addEventListener('change', event => {
-  if (!event.target.checked) state.settings.micThreshold = currentMicThreshold();
+  if (!event.target.checked) state.settings.micThreshold = Math.max(1, micThresholdPercent(currentMicThreshold()));
   state.settings.autoMicThreshold = event.target.checked;
   persistSettings();
 });
