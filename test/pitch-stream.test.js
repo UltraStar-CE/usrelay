@@ -68,12 +68,16 @@ test('select by host timestamps across ring wrap, revise predictions and reject 
   assert.equal(answers.length, 1);
   assert.equal(answers[0].endSample, first.endSample);
   assert.equal(answers[0].toneAbs, first.toneAbs);
-  assert.equal(stream.compare(first).matched, 1);
+  assert.equal(stream.compare({...first, preparedMatch:true}).matched, 1);
+  assert.equal(stream.stats.onTime, 1);
+  assert.equal(stream.stats.byLine, 1);
   assert.equal(stream.stats.prepared, 1);
   stream.schedule(first);
-  assert.equal(stream.compare(request(start+4100,4096,2)).matched, 2);
+  assert.equal(stream.compare({...request(start+4100,4096,2), preparedMatch:true, replyWaitMs:0}).matched, 2);
   assert.equal(stream.stats.revised, 1);
   assert.equal(stream.compare(first), undefined);
+  assert.equal(stream.stats.onTime, 1);
+  assert.equal(stream.stats.byLine, 2);
   const stats = stream.compare({...first, seq:4, endSample:first.endSample+1});
   assert.equal(stats.different, 1);
   assert.deepEqual(stats.firstDifference.fields, ['endSample']);
@@ -81,6 +85,20 @@ test('select by host timestamps across ring wrap, revise predictions and reject 
   assert.equal(stream.compare(request(4096,4096,5)).unmatched, 1);
   stream.push({...packets[0], captureEpoch:14});
   assert.equal(stream.compare({...first, seq:6}).unmatched, 2);
+});
+
+test('updating the final window keeps the other pending beats intact', () => {
+  const stream = new PitchStream(true);
+  const replies = [];
+  stream.onPrepared = reply => replies.push(reply);
+  const plan = {count:2048, threshold:0.1, measureBoost:false, targetEndUs:90000};
+  for (let beat=0; beat<16; beat++) stream.schedule({...plan, beat});
+  stream.schedule({...plan, beat:9, targetEndUs:93000, snapped:true});
+  for (const [i, frame] of capture(48000, 0.12).packets.entries())
+    stream.push({...frame, captureEpoch:1, captureEndHostUs:10000*(i+1), gate:2});
+  assert.equal(replies.length, 16);
+  assert.equal(replies.find(reply => reply.beat === 9).endSample, 9*480);
+  assert.equal(replies.find(reply => reply.beat === 9).targetEndUs, 93000);
 });
 
 test('FIFO uses the earlier game cursor, restores lost packets and includes partial edge gates', () => {

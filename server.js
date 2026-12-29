@@ -1665,10 +1665,14 @@ function deliverPitchResult(room, msg) {
   }
   if (msg.type === 'audio.pitch.window') {
     const plans = player.conn.pitchPlans;
-    if (plans.size >= 16) plans.delete(plans.keys().next().value);
-    plans.set(beat, {targetEndUs,count});
+    const pending = plans.get(beat);
+    if (pending && pending.targetEndUs === targetEndUs && pending.count === count &&
+        pending.threshold === threshold && pending.measureBoost === measureBoost &&
+        pending.snapped === (snapped === true)) return;
+    if (!pending && plans.size >= 16) plans.delete(plans.keys().next().value);
+    plans.set(beat, {targetEndUs,count,threshold,measureBoost,snapped:snapped === true});
     player.conn.sendJson({type:msg.type, protocol:protocolVersion, playerId,slot,count,beat,
-      threshold,measureBoost,targetEndUs});
+      threshold,measureBoost,targetEndUs,...(snapped === true ? {snapped} : {})});
     return;
   }
   if (captureEpoch !== undefined) {
@@ -1678,7 +1682,10 @@ function deliverPitchResult(room, msg) {
   }
   if (!validPitchDecision(msg) || !Number.isSafeInteger(seq) || seq <= 0 || typeof timed !== 'boolean') return;
   player.conn.pitchPlans.delete(beat);
-  if (timed && msg.preparedMatch === true) timing.preparedMatch = true;
+  if (timed && msg.preparedMatch === true) {
+    timing.preparedMatch = true;
+    if (integer(msg.replyWaitMs, 0, 180)) timing.replyWaitMs = msg.replyWaitMs;
+  }
   if (timed && msg.recheck === true) timing.recheck = true;
   if (timed && msg.alignment) {
     const {base, shift, limit, wait, phrases, confidence} = msg.alignment;

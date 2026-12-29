@@ -17,7 +17,7 @@ export class PitchStream {
       this.plans = new Map();
     }
     this.end = 0;
-    this.stats = {matched:0, different:0, unmatched:0, missed:0, timed:0, fifo:0, prepared:0, revised:0, onTime:0};
+    this.stats = {matched:0, different:0, unmatched:0, missed:0, timed:0, fifo:0, prepared:0, revised:0, onTime:0, byLine:0};
   }
 
   push({packet, captureEpoch, captureEndHostUs, clientEndMs, gate}) {
@@ -84,7 +84,7 @@ export class PitchStream {
 
   schedule(request) {
     if (!this.debug) return;
-    if (this.plans.size >= 16) this.plans.delete(this.plans.keys().next().value);
+    if (!this.plans.has(request.beat) && this.plans.size >= 16) this.plans.delete(this.plans.keys().next().value);
     const plan = {...request, timed:true};
     this.plans.set(plan.beat, plan);
     this.prepare(plan);
@@ -140,7 +140,10 @@ export class PitchStream {
     if (!this.debug || ![2048,4096].includes(count) || seq <= this.lastSeq) return;
     if (this.lastSeq) this.stats.missed += seq - this.lastSeq - 1;
     this.lastSeq = seq;
-    if (game.preparedMatch) ++this.stats.onTime;
+    if (game.preparedMatch) {
+      ++this.stats.byLine;
+      if (game.replyWaitMs === undefined) ++this.stats.onTime;
+    }
     const plan = this.plans.get(beat);
     this.plans.delete(beat);
     let phone;
