@@ -51,7 +51,7 @@ test('quiz entry deadline is server-monotonic, immutable and independent per ide
   assert(!quiz.state(open));
 });
 
-test('phone renders private locks, keeps the other field editable and clears the reveal', () => {
+function makePhone() {
   const makeInput = () => {
     const mark = {};
     const label = {querySelector:() => mark};
@@ -67,6 +67,11 @@ test('phone renders private locks, keeps the other field editable and clears the
   const phases = [];
   const quiz = createPartyQuiz({panel,send:message => (sent.push(message),true),requestId:()=> 'guess',
     clock:()=>now, onSeal:() => phases.push('sealed'), onUnseal:() => phases.push('unsealed')});
+  return {quiz, form, elements, button, status, timer, sent, phases, panel, setNow:value => { now = value; }};
+}
+
+test('phone renders private locks, keeps the other field editable and clears the reveal', () => {
+  const {quiz, form, elements, button, status, sent, phases, panel, setNow} = makePhone();
   quiz.handle({type:'party.quiz.state',...open,eligible:true,lockedFields:[]});
   assert.equal(button.disabled,true);
   elements.artist.value = 'Correct';
@@ -81,11 +86,11 @@ test('phone renders private locks, keeps the other field editable and clears the
   assert.equal(elements.title.disabled,false);
   elements.title.value = 'Another guess';
   form.input();
-  now = 60000;
+  setNow(60000);
   form.submit();
   assert.equal(sent.length,1, 'the deadline wins even before the phone timer paints');
   quiz.reset();
-  now = 1000;
+  setNow(1000);
   quiz.handle({type:'party.quiz.state',...open,remainingMs:59000,eligible:true,lockedFields:['artist']});
   quiz.handle({type:'party.quiz.result',quizId:open.quizId,requestId:'before-reconnect',lockedFields:['artist','title']});
   assert.equal(elements.title.disabled,true, 'an in-flight lock is restored after reconnect');
@@ -102,4 +107,77 @@ test('phone renders private locks, keeps the other field editable and clears the
   quiz.handle({type:'party.quiz.state',quizId:open.quizId,phase:'clear'});
   assert.equal(quiz.sealed,false);
   assert.deepEqual(phases,['sealed','sealed','unsealed','sealed','unsealed']);
+});
+
+test('first buzz wins one guess, timeout and submit cool down only the holder', () => {
+  let now = 0;
+  const quiz = new PartyQuiz(() => now);
+  const buzz = {quizId:open.quizId, requestId:'b1', turn:0, playerId:'bob'};
+  const guess = {...buzz, requestId:'g1', fields:{title:'a guess'}};
+  assert(quiz.state({...open, turn:0}));
+  assert(!quiz.guess('alice', guess));
+  assert(!quiz.buzz('guest', buzz));
+  assert.equal(quiz.buzz('alice', buzz).playerId, 'alice');
+  assert(!quiz.buzz('bob', buzz));
+  const paused = {...open, turn:1, answerPlayerId:'alice', remainingMs:20000};
+  assert(!quiz.state({...paused, answerPlayerId:'bob'}));
+  assert(quiz.state(paused));
+  now = 5000;
+  assert(quiz.state(paused));
+  assert.equal(quiz.view('alice').remainingMs, 15000);
+  assert(quiz.view('alice').answering);
+  assert(!quiz.view('bob').answering);
+  assert(!JSON.stringify(quiz.view('bob')).includes('alice'));
+  assert(!quiz.guess('alice', guess));
+  assert(!quiz.guess('bob', {...guess, turn:1}));
+  assert(quiz.guess('alice', {...guess, turn:1}));
+  assert(!quiz.guess('alice', {...guess, turn:1, requestId:'g2'}));
+  assert(quiz.state({...open, turn:2}));
+  assert(!quiz.state(paused));
+  assert(!quiz.buzz('alice', {...buzz, turn:2}));
+  assert(quiz.buzz('bob', {...buzz, turn:2}));
+  assert(quiz.state({...paused, turn:3, answerPlayerId:'bob'}));
+  now += 20000;
+  assert(!quiz.guess('bob', {...guess, turn:3}));
+  assert(quiz.state({...open, turn:4}));
+  now += 6999;
+  assert(!quiz.buzz('bob', {...buzz, turn:4}));
+  assert.equal(quiz.view('bob').cooldownMs, 1);
+  assert.equal(quiz.view('alice').cooldownMs, 0);
+  now++;
+  assert(quiz.buzz('bob', {...buzz, turn:4}));
+});
+
+test('phone switches from buzzer to a single guess and back to countdown', t => {
+  const {quiz, button, form, elements, sent, setNow, status} = makePhone();
+  t.after(() => quiz.reset());
+  const state = {type:'party.quiz.state', ...open, eligible:true, turn:0, paused:false};
+  quiz.handle(state);
+  assert(elements.artist.closest().hidden);
+  assert.equal(button.textContent, 'Buzz in');
+  form.submit();
+  form.submit();
+  assert.deepEqual(sent, [{type:'party.quiz.buzz',quizId:open.quizId,requestId:'guess',turn:0}]);
+  quiz.handle({...state, turn:1, paused:true, answering:true, remainingMs:20000});
+  assert(!elements.artist.closest().hidden);
+  elements.title.value = 'Answer';
+  form.input();
+  form.submit();
+  form.submit();
+  assert.equal(sent.length, 2);
+  assert.equal(sent[1].turn, 1);
+  assert.deepEqual(sent[1].fields, {title:'Answer'});
+  quiz.handle({...state, turn:2, cooldownMs:7000});
+  assert.equal(elements.title.value, '');
+  assert.match(status.textContent, /7 s/);
+  assert(button.disabled);
+  setNow(7000);
+  form.input();
+  assert(!button.disabled);
+  quiz.handle({...state, turn:3, paused:true, answering:false});
+  assert(button.disabled);
+  assert(elements.title.closest().hidden);
+  setNow(68000);
+  form.input();
+  assert.match(status.textContent, /resume/);
 });
