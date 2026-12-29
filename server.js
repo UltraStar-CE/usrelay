@@ -1679,6 +1679,16 @@ function deliverPitchResult(room, msg) {
   if (!validPitchDecision(msg) || !Number.isSafeInteger(seq) || seq <= 0 || typeof timed !== 'boolean') return;
   player.conn.pitchPlans.delete(beat);
   if (timed && msg.preparedMatch === true) timing.preparedMatch = true;
+  if (timed && msg.recheck === true) timing.recheck = true;
+  if (timed && msg.alignment) {
+    const {base, shift, limit, wait, phrases, confidence} = msg.alignment;
+    if (integer(base, -5000, 5000) && [20,40,80,160].includes(limit) &&
+        integer(shift, -limit, limit) && integer(wait, 0, 500) &&
+        integer(phrases, 0, 1000000) && integer(confidence, 0, 100))
+      timing.alignment = {base, shift, limit, wait, phrases, confidence};
+    if (timing.alignment && integer(msg.alignment.reviewed, 0, 8))
+      timing.alignment.reviewed = msg.alignment.reviewed;
+  }
   // Never replay results or forward unrelated fields such as microphone samples.
   player.conn.sendJson({type:'audio.pitch.result', protocol:protocolVersion, playerId,slot,count,gate,
     threshold,measureBoost,valid,toneAbs,recoverableTone,aboveHalf,peak,hash,tail,beat,seq,timed,...timing});

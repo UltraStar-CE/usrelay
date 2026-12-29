@@ -60,7 +60,8 @@ test('pitch diagnostics are private to the consenting connection and its current
   for (const invalid of [{slot:1}, {count:4000}, {gate:4}, {hash:-1}, {seq:0}, {valid:1}]) {
     generation.host(host, {...result, ...invalid});
   }
-  generation.host(host, {...result, pcm:'never forward'});
+  result.alignment = {base:140, shift:90, wait:40, limit:160, phrases:2, confidence:85, reviewed:3};
+  generation.host(host, {...result, alignment:{...result.alignment, pcm:'private'}, pcm:'never forward'});
   assert.deepEqual(phone.received(result.type), [result]);
   assert.deepEqual(other.received(result.type), []);
   assert.deepEqual(observer.received(result.type), []);

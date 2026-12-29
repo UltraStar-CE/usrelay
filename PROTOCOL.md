@@ -143,6 +143,17 @@ When the host advertises `pitchDebugV1`, an assigned microphone may send
 The game sends `audio.pitch.result` only for that microphone. The relay never
 broadcasts or replays results. Reassignment and reconnect require new opt-in.
 
+Timed results can include a private `alignment` snapshot. The game reports
+`base`, current `shift`, correction `limit` and extra scoring `wait` in ms,
+plus the number of usable `phrases` and `confidence` (0-100, the share of fit
+weight within 60 ms of the best candidate). The `reviewed` counter tracks
+opening beats checked again at the first confident offset. These extra
+results carry `recheck: true` so they can be compared without resetting
+the estimate history. This describes agreement with
+the chart, not hardware timing accuracy. The adjustment lasts for this take
+only. The browser has no microphone timing control. Playback drift remains
+independent. Turning diagnostics on or off does not change scoring.
+
 For timed input, the host may send an advance `audio.pitch.window` with
 beat, count, targetEndUs, threshold and measureBoost for the assigned slot.
 The worker uses the same host-clock microphone packet stamps as UAP1. It

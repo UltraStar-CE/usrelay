@@ -167,6 +167,7 @@
           <div id="micLyricsPanel" class="remote-lyrics hidden" aria-live="polite"></div>
           <p id="micStatus" class="fine">Choose a mic to start. Your browser will ask for microphone access.</p>
           <p id="pitchDebugStatus" class="fine" hidden></p>
+          <p id="timingDebugStatus" class="fine" hidden></p>
           <p id="audioLatencyStatus" class="fine" hidden></p>
           <div class="section-head" data-regular-mic>
             <strong>Mic Rooms</strong>
@@ -566,18 +567,6 @@
               <button type="button" id="targetDriftPlusButton">+</button>
             </div>
           </section>
-          <section class="remote-list">
-            <div class="section-head">
-              <strong>Microphone timing trim</strong>
-              <span id="micDelayValueLabel" class="muted">0 ms</span>
-            </div>
-            <div class="delay-row">
-              <button type="button" id="micDelayMinusButton">-</button>
-              <input id="micDelayInput" aria-label="Microphone timing trim" type="number" min="-500" max="500" step="10" value="0">
-              <button type="button" id="micDelayPlusButton">+</button>
-            </div>
-            <p class="fine">Normally leave at 0 ms. This per-player adjustment is added once to the game's automatic compensation. Positive values compensate extra input delay; negative values reduce it.</p>
-          </section>
           </details>
           <section class="remote-list">
             <div class="section-head">
@@ -648,6 +637,6 @@
       </div>
     </div>
     <div id="appVersion" class="app-version">v20261026-native-inputs-party</div>
-    <script src="/app.js?v=party-formation" type="module"></script>
+    <script src="/app.js?v=mic-timing" type="module"></script>
   </body>
 </html>
