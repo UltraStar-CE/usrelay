@@ -152,7 +152,11 @@ results carry `recheck: true` so they can be compared without resetting
 the estimate history. This describes agreement with
 the chart, not hardware timing accuracy. The adjustment lasts for this take
 only. The browser has no microphone timing control. Playback drift remains
-independent. Turning diagnostics on or off does not change scoring.
+independent. Only the game scores the captured audio. With diagnostics on,
+the game can defer line completion while the last replies are in flight.
+It retries on subsequent frames without pausing playback or extending
+the normal scoring deadline. The exclusive end beat belongs to the next
+line or rest. A missing reply never removes points.
 
 For timed input, the host may send an advance `audio.pitch.window` with
 beat, count, targetEndUs, threshold and measureBoost for the assigned slot.
@@ -165,8 +169,14 @@ Each result includes slot, playerId, per-slot seq, beat, count, timed, gate,
 threshold, measureBoost, toneAbs, valid, recoverableTone, aboveHalf and peak.
 The cursor consists of captureEpoch and exclusive endSample (modulo 2^32).
 Timed reads carry targetEndUs and snapped (the receiver accepted a packet
-boundary before the next packet arrived). preparedMatch is true if the game
-already received an identical preview. FIFO reads carry missingPackets, a
+boundary before the next packet arrived). If a preview is missing or the
+window changed, the host may request the final coordinates, including snapped,
+without disclosing the reference decision. The host holds the diagnostic
+reference until a match, line completion or 180 ms, whichever comes first.
+The bounded queue also flushes on overflow, FIFO fallback and song end.
+preparedMatch indicates an identical independent reply. An accompanying
+replyWaitMs (0 to 180 inclusive) means it arrived after the first check,
+even if both checks fell in the same millisecond. FIFO reads carry missingPackets, a
 nine-bit mask of inserted silent packets, newest first. The phone selects
 timed windows using the final target and integer interpolation before checking
 the reference cursor. FIFO reads use the cursor directly. No phone playback

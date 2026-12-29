@@ -6952,7 +6952,7 @@ function configurePitchWorker() {
       if (data.type === 'audio.pitch.prepared') return sendRelay(data);
       const {matched, different, unmatched, missed, timed, fifo, prepared, revised, firstDifference:d} = data;
       pitchDebugStatus(`Pitch: ${matched} equal, ${different} different, ${unmatched} unmatched, ${missed} missing.` +
-        ` Timed: ${timed}, FIFO: ${fifo}. Prepared: ${prepared}, revised: ${revised}, on time: ${data.onTime}.` +
+        ` Timed: ${timed}, FIFO: ${fifo}. Prepared: ${prepared}, revised: ${revised}. At beat: ${data.onTime}, by line end: ${data.byLine}.` +
         (d ? ` First difference on beat ${d.beat} (${d.count} samples): ${d.fields.join(', ')}. Game ${d.game.join(', ')}, phone ${d.phone.join(', ')}.` : ''));
     };
     worker.postMessage({type:'start', debug});
