@@ -77,7 +77,7 @@ test('pitch diagnostics are private to the consenting connection and its current
   }
   result.alignment = {base:140, shift:90, wait:40, limit:160, phrases:2, confidence:85, reviewed:3};
   result.preparedMatch = true;
-  result.replyWaitMs = 1000;
+  result.replyWaitMs = 1050;
   generation.host(host, {...result, alignment:{...result.alignment, pcm:'private'}, pcm:'never forward'});
   assert.deepEqual(phone.received(result.type), [result]);
   assert.deepEqual(other.received(result.type), []);

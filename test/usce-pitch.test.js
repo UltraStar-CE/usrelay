@@ -19,6 +19,19 @@ test('CAMDF returns the raw C2-C6 index for normal and short phone windows', () 
   }
 });
 
+test('a detuned 550 Hz note is not a 110 Hz note with five cycles per period', () => {
+  for (const count of [2048, 4096]) {
+    const pcm = sine(count, 550, 8192);
+    assert.equal(analyzePitch(pcm, 2, 0).toneAbs, 37);
+    const transition = pcm.slice();
+    transition.set(sine(count / 8, 330, 8192));
+    assert.equal(analyzePitch(transition, 2, 0).toneAbs % 12, 1);
+    const bass = sine(count, 110, 8192);
+    for (let i = 0; i < count; ++i) pcm[i] += bass[i];
+    assert.equal(analyzePitch(pcm, 2, 0).toneAbs, 9);
+  }
+});
+
 test('only an unknown gate consults the game threshold, and silence stays invalid', () => {
   const pcm = new Int16Array(4096);
   for (const gate of [0, 1, 2, 3]) {

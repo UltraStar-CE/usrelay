@@ -1688,7 +1688,8 @@ function deliverPitchResult(room, msg) {
   if (pending) plans.delete(pending.requestId);
   if (timed && msg.preparedMatch === true) {
     timing.preparedMatch = true;
-    if (integer(msg.replyWaitMs, 0, 1000)) timing.replyWaitMs = msg.replyWaitMs;
+    // A reply for an early beat can still arrive before the line closes.
+    if (integer(msg.replyWaitMs, 0, 60000)) timing.replyWaitMs = msg.replyWaitMs;
   }
   if (timed && msg.recheck === true) timing.recheck = true;
   if (timed && msg.alignment) {
