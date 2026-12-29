@@ -2,6 +2,25 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {createAudioInput, startSyntheticPcm} from '../public/audio-input.js';
 
+test('only unprocessed Android Firefox capture requests the voice preset via gain control', async () => {
+  const firefox = 'Mozilla/5.0 (Android 16; Mobile; rv:162.0) Gecko/162.0 Firefox/162.0';
+  const denied = new Error('permission denied');
+  for (const [userAgent, overrides, expected] of [
+    [firefox, {}, true],
+    [firefox, {noiseSuppression: true}, false],
+    [firefox, {echoCancellation: true}, false],
+    ['Mozilla/5.0 (Android 16) Chrome/141.0 Mobile', {}, false],
+    ['Mozilla/5.0 (X11; Linux x86_64) Gecko/20100101 Firefox/162.0', {}, false],
+  ]) {
+    const audio = Object.freeze({channelCount: 1, autoGainControl: false, echoCancellation: false,
+      noiseSuppression: false, ...overrides});
+    const attempts = [];
+    const mediaDevices = {async getUserMedia(request) { attempts.push(request); throw denied; }};
+    await assert.rejects(createAudioInput({}, {mediaDevices, userAgent, constraints: {audio, video: false}}), denied);
+    assert.deepEqual(attempts, [{audio: {...audio, autoGainControl: expected}, video: false}]);
+  }
+});
+
 test('synthetic input calibrates on a separate stream without changing microphone packets',()=>{
   let time=0,next;const packets=[];
   const input=startSyntheticPcm({frequency:65,submit:p=>packets.push(p),now:()=>time,

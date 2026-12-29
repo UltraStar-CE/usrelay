@@ -44,7 +44,7 @@ export function createMicThreshold() {
         value = defaultMicThreshold;
       }
     },
-    observe(kind, peak) {
+    observe(kind, peak, browserGain = false) {
       if (kind === null || !Number.isFinite(peak)) return;
       if (kind === 'ambient') {
         ambient[ambientCount++ % ambient.length] = peak;
@@ -69,11 +69,18 @@ export function createMicThreshold() {
       // A packet represents 10 ms. Wait for evidence before using a percentile.
       if (sung < 200 || (rested < 50 && sung < 400)) return;
       if ((sung + rested) % 25) return;
+      if (browserGain && rested < 50) return;
       const voice = percentile(singing, sung, 0.10);
       const noise = rested >= 50 ? percentile(rest, rested, 0.90) : voice;
       // Only a deliberate manual choice of 0% should pass every nonzero sample.
       const target = noise < voice ? (noise + voice) / 2 : voice;
       value = target < 10 ? Math.max(1, Math.round(target)) / 10 : micThresholdPercent(target / 10);
+      // Browser AGC raises room noise during pauses. Keep 6 dB above
+      // typical rests, ignoring short transients and late syllables.
+      if (browserGain) {
+        const background = percentile(rest, rested, 0.50) / 10;
+        value = Math.max(value, Math.min(defaultMicThreshold, Math.ceil(2 * background)));
+      }
     }
   };
 }

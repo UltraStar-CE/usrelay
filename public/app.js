@@ -16,7 +16,7 @@ import {loadSongs} from './song-query.js';
 import {createApiRequests} from './api-requests.js';
 import { CAPTURE_PACKET_LIFETIME_MS, NativePcmSender } from './native-pcm.js?v=5';
 import { CaptureClock } from './capture-clock.js';
-import { createAudioInput, startSyntheticPcm } from './audio-input.js?v=4';
+import { createAudioInput, startSyntheticPcm } from './audio-input.js?v=5';
 import { createMicBoostAdvice, loadMicBoost } from './mic-boost.js';
 import { createMicThreshold, defaultMicThreshold, lyricFrameKind, micGate, micThresholdPercent } from './mic-threshold.js';
 const protocol = 1;
@@ -1254,7 +1254,8 @@ function classifyMicPacket(peak, captureEndHostUs) {
     const end = captureEndHostUs - state.hostScoringStartUs - voice.thresholdShiftUs;
     const track = lyrics.tracks?.find(entry => entry.track === voice.track);
     const previous = phoneThreshold.value;
-    phoneThreshold.observe(lyricFrameKind(track, end - 10000, end), peak);
+    phoneThreshold.observe(lyricFrameKind(track, end - 10000, end), peak,
+      state.audioInput?.settings?.autoGainControl === true);
     if (phoneThreshold.value !== previous) {
       if (!state.settings.autoGain && phoneThreshold.value < previous) {
         // Earlier misses were measured with a higher gate than the phone now uses.

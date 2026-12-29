@@ -1,4 +1,11 @@
-export async function createAudioInput(context, {mediaDevices, constraints}) {
+export async function createAudioInput(context, {mediaDevices, constraints, userAgent = globalThis.navigator?.userAgent || ''}) {
+  const audio = constraints.audio;
+  // With all processing disabled, Firefox on Android selects the camcorder
+  // preset. Request voice capture without filtering out sustained notes.
+  if (audio?.autoGainControl === false && audio.echoCancellation === false &&
+      audio.noiseSuppression === false && /\bAndroid\b.*\bFirefox\//i.test(userAgent)) {
+    constraints = {...constraints, audio: {...audio, autoGainControl: true}};
+  }
   const stream = await mediaDevices.getUserMedia(constraints);
   try {
     const track = stream.getAudioTracks()[0];
