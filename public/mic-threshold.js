@@ -58,9 +58,12 @@ export function createMicThreshold() {
       // preceding 250-500 ms. A late attack may leave the first few
       // packets quiet, so retry during the first second of pitched notes.
       if (kind === 'singing' && sung <= 100 && sung % 25 === 0 && ambientCount >= 25) {
-        const background = Math.max(...ambient.subarray(0, ambientCount)) * 1000;
-        const signal = percentile(singing, sung, 0.60);
-        if (signal >= 2 && signal < 10 * value && signal > 3 * background)
+        // A single handling click should not mask the first line. Quiet
+        // syllables can occupy the first nonzero 0.1% bin on Android.
+        const levels = ambient.slice(0, ambientCount).sort();
+        const background = levels[Math.ceil(levels.length * 0.9) - 1] * 1000;
+        const signal = percentile(singing, sung, 0.75);
+        if (signal >= 1 && signal < 10 * value && signal > 3 * background)
           value = Math.max(1, Math.ceil(2 * background), Math.round(signal / 4)) / 10;
       }
       // A packet represents 10 ms. Wait for evidence before using a percentile.

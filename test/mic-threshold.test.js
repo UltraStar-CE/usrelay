@@ -67,6 +67,16 @@ test('a quiet voice above a measured quiet background can pass during the first 
   assert.equal(micGate(180 / 32768, threshold.value, true), 1);
 });
 
+test('a brief handling click does not mask sustained quiet syllables on the first line', () => {
+  const threshold = createMicThreshold();
+  for (let i = 0; i < 50; i++) threshold.observe('ambient', (i === 20 ? 300 : 6) / 32768);
+  threshold.reset(true);
+  for (let i = 0; i < 25; i++) threshold.observe('singing', (i < 8 ? 50 : 6) / 32768);
+  assert.equal(threshold.value, 0.1);
+  assert.equal(micGate(50 / 32768, threshold.value, true), 2);
+  assert.equal(micGate(12 / 32768, threshold.value, true), 1);
+});
+
 test('a late first attack can lower the gate, but a boost reset forgets the old background', () => {
   const threshold = createMicThreshold();
   const feed = (kind, n, peak) => {
