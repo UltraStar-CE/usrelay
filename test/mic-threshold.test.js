@@ -53,6 +53,29 @@ test('auto threshold never opens the mic for the Galaxy noise floor alone', () =
   assert.equal(micGate(6 / 32768, threshold.value, true), 1);
 });
 
+test('automatic gain lifting the background during notes and rests does not open the gate', () => {
+  const threshold = createMicThreshold();
+  for (let i = 0; i < 500; ++i) {
+    const peak = i % 23 === 0 ? 0.06 : 0.005 + (i % 4) * 0.001;
+    threshold.observe(i % 5 ? 'singing' : 'rest', peak, true);
+    assert.equal(micGate(0.008, threshold.value, true), 1);
+  }
+  for (let i = 0; i < 250; ++i) threshold.observe('singing', 0.04, true);
+  assert.equal(micGate(0.04, threshold.value, true), 2);
+  assert.equal(micGate(0.008, threshold.value, true), 1);
+});
+
+test('with browser gain, wait for rests or a clear rise over ambient before lowering the gate', () => {
+  const threshold = createMicThreshold();
+  for (let i = 0; i < 400; ++i) threshold.observe('singing', 0.006, true);
+  assert.equal(threshold.value, 10);
+  threshold.reset();
+  for (let i = 0; i < 50; ++i) threshold.observe('ambient', 0.004, true);
+  for (let i = 0; i < 25; ++i) threshold.observe('singing', 0.05, true);
+  assert.equal(micGate(0.05, threshold.value, true), 2);
+  assert.equal(micGate(0.004, threshold.value, true), 1);
+});
+
 test('a quiet voice above a measured quiet background can pass during the first line', () => {
   const threshold = createMicThreshold();
   for (let i = 0; i < 60; ++i) threshold.observe('ambient', 6 / 32768);
