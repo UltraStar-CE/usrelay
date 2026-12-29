@@ -1,5 +1,6 @@
 import {maxPartyParticipants} from './party-formation.mjs';
 
+const buzzCooldownMs = 7000;
 const allowedFields = ['artist', 'title'];
 const validId = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(value);
 
@@ -31,6 +32,10 @@ export class PartyQuiz {
           !Number.isInteger(message.remainingMs) || message.remainingMs < 1 || message.remainingMs > 60000) return false;
       if (!this.phase) {
         if (this.previous.has(quizId) || this.previous.size >= 1024) return false;
+        if ((message.turn !== undefined && message.turn !== 0) || message.answerPlayerId !== undefined) return false;
+        this.turn = message.turn;
+        this.cooldowns = new Map();
+        this.nextPlayer = this.owner = undefined;
         this.previous.add(quizId);
         this.id = quizId;
         this.fields = fields;
@@ -39,7 +44,22 @@ export class PartyQuiz {
         this.locked = new Map();
         this.deadline = this.clock() + message.remainingMs;
         this.started = this.deadline - 60000;
+      } else if (this.turn !== message.turn) {
+        if (this.turn === undefined || message.turn !== this.turn + 1) return false;
+        const now = this.clock();
+        if (this.owner) {
+          if (message.answerPlayerId !== undefined) return false;
+          this.cooldowns.set(this.owner, now + buzzCooldownMs);
+        } else if (!this.nextPlayer || message.answerPlayerId !== this.nextPlayer || message.remainingMs > 20000) {
+          return false;
+        }
+        this.owner = message.answerPlayerId;
+        this.nextPlayer = undefined;
+        this.submitted = false;
+        this.turn = message.turn;
+        this.deadline = now + message.remainingMs;
       } else {
+        if (message.answerPlayerId !== this.owner) return false;
         this.deadline = Math.min(this.deadline, this.clock() + message.remainingMs);
       }
     } else {
@@ -72,8 +92,22 @@ export class PartyQuiz {
     return {type:'party.quiz.state', quizId:this.id,
       phase:this.phase === 'open' && !remainingMs ? 'closed' : this.phase,
       fields:this.fields, eligible:this.eligible.has(playerId), remainingMs,
+      ...(this.turn !== undefined ? {turn:this.turn, paused:!!this.owner, answering:this.owner === playerId,
+        cooldownMs:Math.max(0, Math.ceil((this.cooldowns.get(playerId) || 0) - this.clock()))} : {}),
       lockedFields:[...(this.locked.get(playerId) || [])],
       ...(this.phase === 'reveal' ? {answer:this.answer} : {})};
+  }
+
+  buzz(playerId, message) {
+    const {quizId, requestId, turn} = message;
+    const now = this.clock();
+    if (this.turn === undefined || turn !== this.turn || this.owner || this.nextPlayer ||
+        this.phase !== 'open' || now >= this.deadline || quizId !== this.id ||
+        !validId(requestId) || !this.eligible.has(playerId) || now < this.cooldowns.get(playerId) ||
+        this.fields.every(field => this.locked.get(playerId)?.has(field))) return null;
+    // Reserve the first buzz until the game pauses playback and confirms the turn.
+    this.nextPlayer = playerId;
+    return {type:'party.quiz.buzz', quizId, requestId, playerId, turn};
   }
 
   guess(playerId, message) {
@@ -81,6 +115,7 @@ export class PartyQuiz {
     const received = this.clock();
     if (quizId !== this.id || !validId(requestId) || !this.eligible?.has(playerId) ||
         this.phase !== 'open' || received >= this.deadline) return null;
+    if (this.turn !== undefined && (this.owner !== playerId || message.turn !== this.turn || this.submitted)) return null;
     const entries = this.entries.get(playerId) || new Map();
     if (entries.has(requestId) || entries.size >= 64) return null;
     const fields = {};
@@ -90,10 +125,11 @@ export class PartyQuiz {
           !this.locked.get(playerId)?.has(field)) fields[field] = value.trim();
     }
     if (!Object.keys(fields).length) return null;
+    if (this.turn !== undefined) this.submitted = true;
     entries.set(requestId, Object.keys(fields));
     this.entries.set(playerId, entries);
     return {type:'party.quiz.guess', quizId, requestId, playerId, fields,
-      elapsedMs:Math.floor(received - this.started)};
+      ...(this.turn === undefined ? {elapsedMs:Math.floor(received - this.started)} : {turn:this.turn})};
   }
 
   result(message) {

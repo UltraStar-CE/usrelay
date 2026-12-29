@@ -1004,3 +1004,33 @@ test('only the controller may use a current joker during native Party song selec
   assert.deepEqual((await host.read('control.command', msg=>msg.commandId===64)).args,request.args);
   assert.ok(!host.messages.some(msg=>msg.type==='control.command' && [61,62,63].includes(msg.commandId)));
 });
+
+test('phone buzzer exchanges private turns with the game through the real relay', async t => {
+  const {createRoom, phone} = await startRelay(t);
+  const {host, room} = await createRoom();
+  assert(room.partyQuizBuzzerV1);
+  const {client:alice, identity:a} = await phone(room, 'Alice', 0, 'catalog');
+  const {client:bob, identity:b} = await phone(room, 'Bob');
+  const quizId = 'buzz-test';
+  const state = {type:'party.quiz.state', quizId, phase:'open', fields:['title'],
+    eligiblePlayerIds:[a.playerId,b.playerId], remainingMs:60000, turn:0};
+  host.send(state);
+  await alice.read('party.quiz.state');
+  const buzz = {type:'party.quiz.buzz', quizId, requestId:'b', turn:0};
+  alice.send({...buzz, playerId:b.playerId});
+  assert.equal((await host.read('party.quiz.buzz')).playerId, a.playerId);
+  host.send({...state, turn:1, answerPlayerId:a.playerId, remainingMs:20000});
+  assert((await alice.read('party.quiz.state', m => m.turn === 1)).answering);
+  assert(!(await bob.read('party.quiz.state', m => m.turn === 1)).answering);
+  const guess = {type:'party.quiz.guess', quizId, requestId:'g', turn:1, fields:{title:'Guess'}};
+  bob.send(guess);
+  assert((await bob.read('party.quiz.result')).rejected);
+  alice.send(guess);
+  assert.equal((await host.read('party.quiz.guess')).turn, 1);
+  host.send({...state, turn:2, remainingMs:55000});
+  assert((await alice.read('party.quiz.state', m => m.turn === 2)).cooldownMs > 0);
+  alice.send({...buzz, turn:2});
+  assert((await alice.read('party.quiz.result')).rejected);
+  bob.send({...buzz, turn:2});
+  assert.equal((await host.read('party.quiz.buzz', m => m.turn === 2)).playerId, b.playerId);
+});

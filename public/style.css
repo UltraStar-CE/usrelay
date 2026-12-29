@@ -1359,6 +1359,7 @@ body.radio-view .app-version { display:none; }
 #appScreen.native-party.quiz-visible .tab[data-tab="mic"] { display: none; }
 #partyQuiz form { display: grid; gap: .75rem; }
 #partyQuiz form[hidden], #partyQuiz label[hidden] { display: none; }
+#partyQuiz button[value="buzz"] { min-height: 6rem; font-size: 1.5rem; }
 #partyQuiz output { color: #75d89b; }
 .forming-party > #partySeats { display: none; }
 #partyFormation:not([hidden]),

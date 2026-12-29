@@ -548,6 +548,7 @@ function createRoom(hostConn, hello, webApp, companionViews) {
     maxPhoneMicSlots: phoneMicSlotLimit(room),
     managedCompanionRolesV1: managedCompanionRoles(room),
     partyQuizV1: true,
+    partyQuizBuzzerV1: true,
     partyAudienceV1: true,
     partyCheerV1: true,
     partyFormationV1: true,
@@ -763,6 +764,7 @@ function resumeRoom(hostConn, hello, webApp, companionViews) {
     managedCompanionRolesV1: managedCompanionRoles(room),
     ...(room.quiz?.interrupted && {interruptedQuizId:room.quiz.id}),
     partyQuizV1: true,
+    partyQuizBuzzerV1: true,
     partyAudienceV1: true,
     partyCheerV1: true,
     partyFormationV1: true,
@@ -1679,6 +1681,7 @@ function handleHostMessage(conn, msg) {
   if (msg.type === 'party.quiz.state') {
     if (conn !== room.host) return;
     room.quiz ||= new PartyQuiz();
+    const wasSealed = room.quiz.sealed;
     const accepted = room.quiz.state(msg);
     const ack = () => {
       if (validPartyRequestId(msg.quizId) && ['open','closed','reveal','clear'].includes(msg.phase))
@@ -1686,7 +1689,7 @@ function handleHostMessage(conn, msg) {
     };
     if (!accepted) { ack(); return; }
     updateMediaAccess(room);
-    if (room.quiz.sealed) {
+    if (room.quiz.sealed && !wasSealed) {
       closeAudience(room,true);
       closeFormationSignup(room,'signup_closed');
       for (const key of ['lastApiState','lastSongStarted','lastSongLyrics','lastScreenInfo',
@@ -2524,9 +2527,10 @@ async function handleClientMessage(conn, msg) {
     }
     return;
   }
-  if (msg.type === 'party.quiz.guess') {
+  if (msg.type === 'party.quiz.guess' || msg.type === 'party.quiz.buzz') {
     if (player.conn !== conn) return;
-    const guess = room.host && room.quiz?.guess(player.playerId, msg);
+    const guess = room.host && (msg.type === 'party.quiz.buzz'
+      ? room.quiz?.buzz(player.playerId, msg) : room.quiz?.guess(player.playerId, msg));
     if (guess && room.host.sendJson({...guess, protocol:protocolVersion}) !== false) return;
     if (validPartyRequestId(msg.requestId))
       conn.sendJson({type:'party.quiz.result', protocol:protocolVersion, quizId:room.quiz?.id,

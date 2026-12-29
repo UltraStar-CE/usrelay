@@ -237,7 +237,7 @@ before publishing any clue media or metadata. Later open packets can shorten
 the deadline. A resume or replay cannot extend it. Phones receive only their
 own eligibility and locked fields, with no answers until the host reveals.
 
-An eligible phone may submit `party.quiz.guess` with `quizId`, `requestId`,
+In typing mode an eligible phone may submit `party.quiz.guess` with `quizId`, `requestId`,
 and `fields` containing one or both unlocked answer strings. The relay
 supplies the authenticated `playerId` and monotonic `elapsedMs` within the
 60-second window. It ignores handset identity and time fields. The host
@@ -246,7 +246,19 @@ judges the answer and replies privately with `party.quiz.result`,
 empty). Locks survive a resume under the same stable identity. Reusing a
 request ID cannot award points twice.
 
-The host can send `phase: "closed"` to stop new guesses while accepting
+With `partyQuizBuzzerV1` the host can open with `turn: 0`. The first
+eligible `party.quiz.buzz` with the current `quizId`, `turn` and a
+`requestId` is forwarded with the authenticated player ID. The host
+pauses the clue and sends another open with the next turn number,
+`answerPlayerId` and up to 20000 ms to answer. Only this player can
+submit one guess carrying that turn. The game scores at the paused
+clue time. Submission or timeout resumes the clue on the next turn
+without an owner and with the remaining clue time. Only the previous
+answerer must wait seven seconds to buzz again. Views contain `turn`,
+`paused`, personal `answering` and `cooldownMs`, never the owner's ID.
+A repeated open in the same turn cannot extend its deadline.
+
+The host can send `phase: "closed"`` to stop new guesses while accepting
 results for submissions already forwarded. It sends `phase: "reveal"` with
 an `answer` containing artist and title for public display, or
 `phase: "clear"` to remove a revealed or void quiz. It clears before opening
