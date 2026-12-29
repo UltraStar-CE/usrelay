@@ -30,4 +30,5 @@ test('route changes discard slow relay samples; late relay pongs cannot contamin
   direct=false;now=1250000;state.clock.sent.set(1000000,0);context.handleClockPong(pong,'server');
   assert.equal(state.clock.route,'server');assert.equal(state.clock.rttUs,250000);
   assert.equal(state.clock.samples.length,1);
+  assert.equal(state.clock.offsetUs,8000000,'queued pong must not shift captured notes on route changes');
 });

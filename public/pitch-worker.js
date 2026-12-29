@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-import {PitchStream} from './pitch-stream.js';
+import {PitchStream} from './pitch-stream.js?v=pitch-recovery';
 
 // Keep CAMDF off both the UI thread and the real-time audio render thread.
 let stream;

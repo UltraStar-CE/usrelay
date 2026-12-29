@@ -65,7 +65,7 @@ export function startSyntheticPcm({frequency, submit, now = () => performance.no
         view.setInt16(20 + 2 * i, value, true);
       }
       ++sequence;
-      submit(packet);
+      submit(packet, packetTimeMs + 10);
       if (calibration) {
         const testPacket=packet.slice(0),testView=new DataView(testPacket);
         testView.setUint32(0,0x31434155,true);

@@ -94,10 +94,12 @@ relay process and serve a valid certificate for each. Active room state is held
 in memory, so separate processes have separate rooms. Browser storage and
 microphone permissions remain separate for each domain.
 
-Phones send PCM through the relay while the game negotiates the direct WebRTC
-audio route. Once the native receiver confirms direct delivery, redundant server
-copies stop. Loss of confirmation or backpressure restores the fallback. The
-phone displays **Direct** or **Via server**. TURN counts as a server route.
+Phones detect pitch locally. The game requests timestamped windows over WebRTC
+and retries unanswered requests through the relay. The phone displays
+**Direct** or **Relay**. Ordinary singing never streams microphone audio.
+Digital calibration sends a generated signal. The optional `pitchDebug=1`
+comparison sends microphone audio to the game as well, including over the relay
+when necessary. See [the protocol](PROTOCOL.md#phone-pitch-and-comparison).
 Configure ICE with `USDX_ICE_SERVERS` on the relay and `USCE_RAW_AUDIO_ICE` on
 the game when the deployment needs custom STUN or TURN servers.
 

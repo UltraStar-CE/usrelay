@@ -14,9 +14,9 @@ import {audioTimingView} from './audio-timing.js';
 import {DigitalCalibration} from './digital-calibration.js';
 import {loadSongs} from './song-query.js';
 import {createApiRequests} from './api-requests.js';
-import { CAPTURE_PACKET_LIFETIME_MS, NativePcmSender } from './native-pcm.js?v=5';
+import { CAPTURE_PACKET_LIFETIME_MS, NativePcmSender } from './native-pcm.js?v=6';
 import { CaptureClock } from './capture-clock.js';
-import { createAudioInput, startSyntheticPcm } from './audio-input.js?v=5';
+import { createAudioInput, startSyntheticPcm } from './audio-input.js?v=6';
 import { createMicBoostAdvice, loadMicBoost } from './mic-boost.js';
 import { createMicThreshold, defaultMicThreshold, lyricFrameKind, micGate, micThresholdPercent } from './mic-threshold.js';
 const protocol = 1;
@@ -44,7 +44,7 @@ const settingsKey = 'usdx.remote.settings.v1';
 const microphoneCalibrationKey = 'usdx.remote.microphoneCalibration.v1';
 const settingsVersion = 3;
 const tabKey = 'usdx.remote.tab.v1';
-const appVersion = 'v20261229-direct-pitch';
+const appVersion = 'v20261229-pitch-recovery';
 const micBoostAdvice = createMicBoostAdvice();
 let micBoostScoreBaseline;
 const phoneThreshold = createMicThreshold();
@@ -1668,11 +1668,10 @@ function renderConnectionState() {
     running:Boolean(!state.hostRecovering && state.audioInput && (state.audioInput.synthetic ||
       (state.audioContext?.state==='running' && state.pcmWorklet))),
     idle:!['singing','paused','boot'].includes(state.gameState),
-    route:state.pcmSender?.confirmed()&&!state.pcmSender.usingServer()?'direct':'server',
+    route:directClockReady()?'direct':'server',
     clock:{...state.clock,mappingUncertaintyMs:state.audioContext?128000/state.audioContext.sampleRate:1}});
   renderAudioTiming();
-  const direct = state.rawPcmV1 ? nativeAudioActive() && state.pcmSender &&
-    state.pcmSender.confirmed() && !state.pcmSender.usingServer() : state.p2p.connected;
+  const direct = state.rawPcmV1 ? nativeAudioActive() && directClockReady() : state.p2p.connected;
   const warning = $('routeWarning');
   if (warning) {
     warning.hidden = state.hostRecovering || !state.roomId || !state.audioInput || (!state.audioInput.synthetic && state.audioContext?.state !== 'running') || Number(state.slot) <= 0 || !state.ws || state.ws.readyState !== WebSocket.OPEN;
@@ -1680,8 +1679,8 @@ function renderConnectionState() {
     warning.lastChild.textContent = direct ? ' Direct' : ' Relay';
     warning.style.background = direct ? '#12382c' : '#422f08';
     warning.style.color = direct ? '#a7f3d0' : '#fcd34d';
-    warning.title = direct ? 'Direct microphone audio confirmed by the game.' :
-      'Microphone audio uses the server while direct audio is unconfirmed; latency may be higher.';
+    warning.title = direct ? 'Direct microphone connection.' :
+      'Microphone data travels via the server. Latency may be higher.';
   }
   if (!connectionState) return;
   if (!state.ws || state.ws.readyState !== WebSocket.OPEN) {
@@ -1700,6 +1699,9 @@ function sendRelay(message) {
 }
 
 function directClockReady() {
+  if (state.pitchRecoveryV1 && !pitchDebug)
+    return state.p2p.dc?.readyState === 'open' && state.p2p.pitch?.readyState === 'open' &&
+      performance.now() - state.pitchDirectAt < 500;
   return state.p2p.dc?.readyState === 'open' && (!state.rawPcmV1 ||
     (state.pcmSender?.confirmed() && !state.pcmSender.usingServer()));
 }
@@ -1916,7 +1918,7 @@ async function startP2p() {
         ? { ordered: false, maxPacketLifeTime: CAPTURE_PACKET_LIFETIME_MS }
         : { ordered: false, maxRetransmits: 0 })
       : pc.createDataChannel('usdx-remote', { ordered: true }), attempt);
-    if (state.rawPcmV1 && pitchDebug && state.pitchDebugV1) {
+    if (state.rawPcmV1 && (state.pitchRecoveryV1 || (pitchDebug && state.pitchDebugV1))) {
       // Keep ordered pitch decisions independent of the expiring PCM packets.
       const pitch = pc.createDataChannel('usce-pitch-v1', {ordered:true});
       state.p2p.pitch = pitch;
@@ -1926,6 +1928,7 @@ async function startP2p() {
           const message = JSON.parse(event.data);
           if (message.type !== 'audio.pitch.window' && message.type !== 'audio.pitch.result') return;
           if (!state.pitchWorker || message.slot !== state.slot || message.playerId !== state.playerId) return;
+          if (state.pitchRecoveryV1 && !pitchDebug) state.pitchDirectAt = performance.now();
           handleMessage(message).then(() => {
             if (message.type === 'audio.pitch.result' && pitch.readyState === 'open')
               pitch.send(JSON.stringify({type:'audio.pitch.ack', seq:message.seq}));
@@ -4303,6 +4306,14 @@ function updateMicTransportStatus(force = false) {
   state.pitchLastStatusMs = now;
   if (!state.audioContext) return;
   if (nativeAudioActive()) {
+    if (!pitchDebug) {
+      if (!state.pitchWorker) {
+        micStatus.textContent = 'Phone pitch detection unavailable. Reconnect to a compatible game.';
+        return;
+      }
+      micStatus.textContent = `Mic ${state.slot}: pitch to game; ${directClockReady() ? 'direct' : 'via server'}.`;
+      return;
+    }
     const pcm = state.pcmSender;
     micStatus.textContent = `Mic ${state.slot}: audio to game; ${pcm?.usingServer() === false ? 'direct' : 'via server'}; ` +
       `${pcm?.sent || 0} direct / ${pcm?.relayed || 0} server packets, ${pcm?.dropped || 0} dropped before send.`;
@@ -5700,14 +5711,15 @@ function handleClockPong(msg, route = 'server') {
   const offsetUs = Math.round(((hostReceiveUs - clientSendUs) + (hostSendUs - receivedAtClientUs)) / 2);
   const preferredRoute = directClockReady() ? 'direct' : 'server';
   if (route !== preferredRoute) return;
+  // A queued pong after a Wi-Fi outage can be hundreds of milliseconds
+  // asymmetric. Keep the known host clock until a fresh sample arrives.
+  const wasSynced = state.clock.synced;
   if (state.clock.route !== route) {
     state.clock.route = route;
     state.clock.samples = [];
     state.clock.rttUs = null;
-    state.clock.synced = false;
   }
   const previousRtt = state.clock.rttUs;
-  const wasSynced = state.clock.synced;
   state.clock.samples.push({ offsetUs, rttUs, receivedAtClientUs });
   if (state.clock.samples.length > clockSampleWindowSize) state.clock.samples.shift();
 
@@ -5725,8 +5737,9 @@ function handleClockPong(msg, route = 'server') {
   state.clock.rttUs = previousRtt == null ? rttUs : Math.round(previousRtt * 0.85 + rttUs * 0.15);
   if (!wasSynced || Math.abs(filteredOffsetUs - state.clock.offsetUs) > 5_000_000) {
     state.clock.offsetUs = filteredOffsetUs;
-  } else {
-    state.clock.offsetUs = Math.round(state.clock.offsetUs * 0.97 + filteredOffsetUs * 0.03);
+  } else if (bestRttUs < 100000 || Math.abs(filteredOffsetUs - state.clock.offsetUs) < 10000) {
+    const correction = (filteredOffsetUs - state.clock.offsetUs) * 0.03;
+    state.clock.offsetUs += Math.round(Math.max(-1000, Math.min(1000, correction)));
   }
   state.clock.jitterUs = previousRtt == null ? 0 : Math.round(Math.abs(rttUs - previousRtt));
   state.clock.confidence = Math.max(0, Math.min(1, 1 - state.clock.rttUs / 500_000));
@@ -5921,7 +5934,8 @@ async function handleMessage(message) {
     return;
   }
 
-  if (message.type === 'error' && message.code === 'pitch.debug_unavailable' && pitchDebug) {
+  if (message.type === 'error' && message.code === 'pitch.debug_unavailable') {
+    if (!pitchDebug && state.pitchWorker) stopPitchWorker();
     pitchDebugStatus('Pitch comparison needs a connected full client with a microphone slot.');
     return;
   }
@@ -6613,18 +6627,16 @@ function resumeMicAudio(context) {
 
 async function startMic() {
   if (state.radioView) return;
-  if (state.rawPcmV1 === false) {
-    micStatus.textContent = 'Phone microphones require native audio support in the game.';
+  if (!state.rawPcmV1 || !state.pitchDebugV1 || !state.captureTimestampsV1 ||
+      (!pitchDebug && !state.pitchRecoveryV1)) {
+    micStatus.textContent = 'Update the game and relay to use on-device pitch detection.';
     return;
   }
   const frequency = Number($('testAudioInput').value);
   if (frequency) {
     if (state.audioInput?.synthetic) return;
-    if (!state.rawPcmV1) {
-      micStatus.textContent = 'Test audio needs a game with native PCM support.';
-      return;
-    }
     await stopMic();
+    captureEpoch = (captureEpoch % 0xffffffff) + 1;
     state.pcmSender = new NativePcmSender({active: nativeAudioActive,
       channel: () => state.p2p.dc,
       relay: message => state.ws?.bufferedAmount < 16000 && sendRelay(message)});
@@ -6634,9 +6646,9 @@ async function startMic() {
       transition: event => clientLog('audio.transition', {...event, songSeq:state.songSeq,
         generatedHostUs:hostClockEstimateUs(Math.round(event.generatedClientMs * 1000)),
         clockRttUs:state.clock.rttUs}),
-      submit: packet => {
-      state.pcmSender?.submit(packet);
-      if (state.pitchWorker) state.pitchWorker.postMessage({packet});
+      submit: (packet,endMs) => {
+      submitMicPacket(packet, state.clock.synced && Number.isFinite(endMs) ?
+        {captureEpoch,captureEndHostUs:hostClockEstimateUs(endMs*1000),micGate:0} : null);
       if (new DataView(packet).getUint32(0, true) === 0x31504155 &&
           performance.now() - state.pitchLastUiMs >= pitchUiUpdateMs) {
         let energy = 0;
@@ -6653,7 +6665,7 @@ async function startMic() {
     micStatus.textContent = '';
     sampleRateValue.textContent = '48000 Hz (synthetic)';
     channelValue.textContent = '1';
-    processingValue.textContent = 'Game-side pitch detection; synthetic PCM';
+    processingValue.textContent = pitchDebug ? 'Pitch comparison (test)' : 'On-device pitch detection (test)';
     clientLog('mic.synthetic_started', {frequency, microphone: false});
     renderMicEntryFlow();
     updateGameStateView();
@@ -6785,11 +6797,7 @@ async function startMic() {
                 micGate: classifyMicPacket(frame.peak, captureEndHostUs) };
           }
         }
-        if (!singing || !state.captureTimestampsV1 || stamp) state.pcmSender.submit(packet, stamp);
-        if (singing && state.pitchWorker) {
-          state.pitchWorker.postMessage({packet, captureEpoch:stamp?.captureEpoch ?? frame.captureEpoch,
-            captureEndHostUs:stamp?.captureEndHostUs, gate:stamp?.micGate ?? 0});
-        }
+        submitMicPacket(packet, stamp);
         if (state.rawPcmV1) micGestures.packet(packet);
         if (singing &&
             state.rawPcmV1 && performance.now() - state.pitchLastUiMs >= pitchUiUpdateMs) {
@@ -6802,7 +6810,7 @@ async function startMic() {
     if (audioContext.state !== 'running') {
       resumeMicAudio(audioContext);
     }
-    processingValue.textContent = 'Game-side pitch detection';
+    processingValue.textContent = pitchDebug ? 'Pitch comparison' : 'On-device pitch detection';
     if (audioContext.state === 'running') {
       setActionLabel(micButton, 'Mic Running', 'microphone');
       micButton.disabled = true;
@@ -6840,6 +6848,17 @@ async function startMic() {
 const pitchUiUpdateMs = 100;
 const pitchDebug = viewQuery.get('pitchDebug') === '1';
 
+function submitMicPacket(packet, stamp) {
+  const kind = new DataView(packet).getUint32(0, true);
+  // UAC1 contains only generated calibration samples. UAP1 stays local
+  // unless this session explicitly requested a detector comparison.
+  if (kind === 0x31434155) return state.pcmSender?.submit(packet, undefined, directClockReady());
+  if (kind !== 0x31504155 || !stamp || !state.pitchWorker) return;
+  const {captureEpoch,captureEndHostUs,micGate} = stamp;
+  if (pitchDebug) state.pcmSender?.submit(packet, stamp);
+  state.pitchWorker.postMessage({packet,captureEpoch,captureEndHostUs,gate:micGate});
+}
+
 function setMicrophoneCapabilities(message) {
   // Older relays omit audio capabilities on host.resumed.
   if (message.type === 'client.joined' || 'rawPcmV1' in message) {
@@ -6847,11 +6866,13 @@ function setMicrophoneCapabilities(message) {
       state[key] = Boolean(message[key]);
   }
   state.pitchDebugV1 = Boolean(message.pitchDebugV1);
+  state.pitchRecoveryV1 = Boolean(message.pitchRecoveryV1);
   state.p2p.enabled = Boolean(message.p2p?.enabled);
   state.p2p.iceServers = Array.isArray(message.p2p?.iceServers) ? message.p2p.iceServers : [];
 }
 
 function pitchDebugStatus(text) {
+  if (!pitchDebug) return;
   const output = $('pitchDebugStatus');
   output.hidden = false;
   output.textContent = text;
@@ -6884,10 +6905,11 @@ function showPhoneTiming(message) {
 }
 
 function stopPitchWorker() {
+  state.pitchDirectAt = 0;
   if (pitchDebug) showPhoneTiming(null);
   state.pitchWorker?.terminate();
   state.pitchWorker = null;
-  if (state.pitchSlot && state.pitchSlot === state.slot && state.rawPcmV1 && pitchDebug && state.pitchDebugV1)
+  if (state.pitchSlot && state.pitchSlot === state.slot && state.rawPcmV1 && state.pitchDebugV1)
     sendRelay({type:'audio.pitch.debug', enabled:false});
   state.pitchSlot = null;
 }
@@ -6895,7 +6917,7 @@ function stopPitchWorker() {
 function configurePitchWorker() {
   if (state.pitchWorker) stopPitchWorker();
   state.pitchSlot = state.slot;
-  if (!pitchDebug) return;
+  if (!pitchDebug && !state.pitchRecoveryV1) return;
   if (!state.rawPcmV1 || !state.pitchDebugV1) {
     pitchDebugStatus('Pitch comparison needs a game and relay with pitchDebugV1.');
     return;
@@ -6904,7 +6926,8 @@ function configurePitchWorker() {
 
   function failed() {
     stopPitchWorker();
-    pitchDebugStatus('Pitch comparison unavailable. Game audio is still active.');
+    pitchDebugStatus('Pitch comparison unavailable.');
+    if (!pitchDebug) updateMicTransportStatus();
   }
   try {
     const worker = new Worker(`/pitch-worker.js?v=${encodeURIComponent(appVersion)}`, {type:'module'});
@@ -6927,8 +6950,8 @@ function configurePitchWorker() {
         (d ? ` First difference on beat ${d.beat} (${d.count} samples): ${d.fields.join(', ')}. Game ${d.game.join(', ')}, phone ${d.phone.join(', ')}.` : ''));
     };
     worker.postMessage({type:'start'});
-    if (!sendRelay({type:'audio.pitch.debug', enabled:true})) return failed();
-    pitchDebugStatus('Waiting for the game to score microphone audio.');
+    if (!sendRelay({type:'audio.pitch.debug', enabled:true, recovery:state.pitchRecoveryV1, compare:pitchDebug})) return failed();
+    if (pitchDebug) pitchDebugStatus('Waiting for the game to score microphone audio.');
   } catch {
     failed();
   }

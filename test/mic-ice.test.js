@@ -7,7 +7,8 @@ const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
 
 test('native microphone ICE waits for capture and starts once after permission', async () => {
   const state = {
-    roomId: 'room', slot: 1, rawPcmV1: true, settings: {},
+    roomId: 'room', slot: 1, rawPcmV1: true, pitchDebugV1:true, captureTimestampsV1:true,
+    pitchRecoveryV1:true, settings: {},
     p2p: {enabled: true, attempt: 0}
   };
   const calls = [];
@@ -15,7 +16,7 @@ test('native microphone ICE waits for capture and starts once after permission',
   class Peer {
     constructor() { calls.push('peer'); }
     addEventListener() {}
-    createDataChannel() {}
+    createDataChannel() {return {addEventListener() {}};}
     async createOffer() { return {type: 'offer', sdp: 'test'}; }
     async setLocalDescription(offer) { this.localDescription = offer; }
   }
@@ -26,7 +27,8 @@ test('native microphone ICE waits for capture and starts once after permission',
     audioWorklet = {async addModule() { state.audioContext = null; }};
   }
   const context = vm.createContext({
-    state, pitchDebug:false, window: {RTCPeerConnection: Peer, setTimeout: noop, AudioContext}, channelValue: {},
+    state, pitchDebug:false, CAPTURE_PACKET_LIFETIME_MS:300,
+    window: {RTCPeerConnection: Peer, setTimeout: noop, AudioContext}, channelValue: {},
     nativeAudioActive: () => state.slot > 0, closeP2p: noop, attachP2pDataChannel: noop,
     sendRelay: message => calls.push(message.type), renderConnectionState: noop,
     $: () => ({value: 0}), navigator: {}, micStatus: {}, micButton: {}, sampleRateValue: {},

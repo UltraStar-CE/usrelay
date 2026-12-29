@@ -115,7 +115,62 @@ test('FIFO uses the earlier game cursor, restores lost packets and includes part
   assert.equal(stream.compare({...scored(samples,4,2,false), captureEpoch:9, endSample:end}).unmatched,1);
 });
 
-test('only opt-in PCM starts comparisons, unsupported games leave the detector off, failure leaves PCM running', () => {
+test('one second without requests retains the same samples and ungated choir level', () => {
+  const {packets,pcm} = capture(44100, 1.5);
+  const replies = [];
+  const stream = new PitchStream(r => replies.push(r));
+  const plan = {beat:13, count:4096, targetEndUs:300000, threshold:0.1, measureBoost:true};
+  stream.schedule({...plan, requestId:-1});
+  for (const [i,frame] of packets.entries())
+    stream.push({...frame, captureEpoch:4, gate:1, captureEndHostUs:10000*(i+1)});
+  stream.schedule({...plan,requestId:2});
+  assert.equal(replies.length,2);
+  assert.deepEqual(replies[1], {...replies[0],requestId:2});
+  stream.schedule({...plan,beat:-129,requestId:3});
+  const samples = pcm.slice(14400-4096,14400);
+  assert.equal(replies[2].valid,false);
+  assert.equal(replies[2].choirTone,analyzePitch(samples,2,0.1).toneAbs % 12);
+  assert.equal(replies[2].rms,Math.round(Math.sqrt(samples.reduce((s,x)=>s+x*x,0)/4096)));
+});
+
+test('capture never forwards singing PCM by default, even on startup or worker failure', () => {
+  const app = source('app.js');
+  for (const debug of [false,true]) {
+    const audio = [], pitch = [], state = {pcmSender:{submit:p=>audio.push(p)}};
+    const ctx = vm.createContext({state,directClockReady:()=>false,viewQuery:new URLSearchParams('pitchDebug='+Number(debug))});
+    vm.runInContext(app.slice(app.indexOf('const pitchDebug ='), app.indexOf('const micGestures =')),ctx);
+    const mic = Uint8Array.from([85,65,80,49]).buffer, calibration = Uint8Array.from([85,65,67,49]).buffer;
+    const stamp = {captureEpoch:3,captureEndHostUs:50000,micGate:2};
+    ctx.submitMicPacket(mic,stamp);
+    state.pitchWorker = {postMessage:m=>pitch.push(m)};
+    ctx.submitMicPacket(mic);
+    ctx.submitMicPacket(mic,stamp);
+    ctx.submitMicPacket(calibration);
+    state.pitchWorker = null;
+    ctx.submitMicPacket(mic,stamp);
+    assert.deepEqual(audio,debug ? [mic,calibration] : [calibration]);
+    assert.deepEqual(pitch.map(m=>m.captureEndHostUs),[50000]);
+  }
+});
+
+test('ordinary microphones start phone pitch without opting into audio comparison, including on resume', () => {
+  const app = source('app.js'), state = {slot:1,p2p:{}}, sent = [];
+  const ctx = vm.createContext({state, viewQuery:new URLSearchParams(), appVersion:'test',
+    nativeAudioActive:()=>true, sendRelay:m => sent.push(m), resetPitchPlans(){},
+    Worker:class {postMessage() {} terminate(){ this.closed = true; }}});
+  vm.runInContext(app.slice(app.indexOf('const pitchDebug ='), app.indexOf('const micGestures =')),ctx);
+  for (const type of ['client.joined','host.resumed']) {
+    const old = state.pitchWorker;
+    ctx.setMicrophoneCapabilities({type, rawPcmV1:true,captureTimestampsV1:true,pitchDebugV1:true,pitchRecoveryV1:true});
+    ctx.configurePitchWorker();
+    assert.ok(state.pitchWorker);
+    if (old) assert.ok(old.closed);
+    assert.equal(sent.at(-1).compare,false);
+    assert.equal(sent.at(-1).recovery,true);
+  }
+});
+
+test('comparison is opt-in on hosts without timestamped phone pitch', () => {
   const app = source('app.js');
   for (const enabled of [false,true]) {
     const state = {p2p:{}, slot:1}, sent = [], output = {};
