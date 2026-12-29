@@ -1887,7 +1887,9 @@ async function handleP2pSignal(message) {
 
 async function startP2p() {
   if (state.hostRecovering) return;
-  if (state.rawPcmV1 && !nativeAudioActive()) return;
+  // Gather microphone ICE candidates after capture starts. Before permission,
+  // browsers can advertise only .local names that some hosts cannot resolve.
+  if (state.rawPcmV1 && (!nativeAudioActive() || !state.audioInput)) return;
   if (!state.p2p.enabled || !state.roomId || state.p2p.connecting || state.p2p.connected) return;
   const PeerConnection = window.RTCPeerConnection || window.webkitRTCPeerConnection;
   if (!PeerConnection) {
@@ -6670,6 +6672,7 @@ async function startMic() {
         handlePitchFrame({rmsDb:energy ? 10 * Math.log10(energy / (480 * 32768 ** 2)) : -120});
       }
     }});
+    startP2p();
     configurePitchWorker();
     $('testAudioStatus').textContent = state.audioInput.label;
     $('testAudioStatus').hidden = false;
@@ -6737,6 +6740,7 @@ async function startMic() {
     state.audioInput = input;
     stream = input.stream;
     state.micStream = stream;
+    if (state.rawPcmV1) startP2p();
     const settings = input.settings;
     $('testAudioStatus').hidden = !input.synthetic;
     $('testAudioStatus').textContent = input.synthetic ? input.label : '';
