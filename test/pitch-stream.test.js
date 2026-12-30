@@ -153,6 +153,26 @@ test('capture never forwards singing PCM by default, even on startup or worker f
   }
 });
 
+test('a clock resync preserves old pitch windows without forwarding estimated audio', () => {
+  const stream = new PitchStream();
+  const state = {pitchWorker:{postMessage:m=>stream.push(m)},pcmSender:{submit:()=>assert.fail('local only')}};
+  const ctx = vm.createContext({state, classifyMicPacket:()=>2, viewQuery:new URLSearchParams('pitchDebug=1')});
+  const app = source('app.js');
+  vm.runInContext(app.slice(app.indexOf('const pitchDebug ='), app.indexOf('const micGestures =')),ctx);
+  const {packets} = capture(48000, 0.4);
+  const anchor = {worker:state.pitchWorker,seconds:0.2,endUs:200000};
+  packets.forEach(({packet},i)=>{
+    if (i >= 20 && i < 30)
+      ctx.submitMicPacket(packet,ctx.localPitchStamp(anchor,4,{captureEndSeconds:(i+1)/100}));
+    else stream.push({packet,captureEpoch:4,captureEndHostUs:(i+1)*10000,gate:2});
+  });
+  assert.equal(stream.timedEnd(150000,false),7200);
+  assert.equal(stream.timedEnd(250000,false),12000);
+  assert.equal(ctx.localPitchStamp(anchor,4,{captureEndSeconds:6}),undefined);
+  state.pitchWorker = null;
+  assert.equal(ctx.localPitchStamp(anchor,4,{captureEndSeconds:0.3}),undefined);
+});
+
 test('ordinary microphones start phone pitch without opting into audio comparison, including on resume', () => {
   const app = source('app.js'), state = {slot:1,p2p:{}}, sent = [];
   const ctx = vm.createContext({state, viewQuery:new URLSearchParams(), appVersion:'test',
