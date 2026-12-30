@@ -1669,10 +1669,10 @@ function deliverPitchResult(room, msg) {
     p.measureBoost === measureBoost && p.snapped === (snapped === true));
   if (msg.type === 'audio.pitch.window') {
     if (pending && !recovery) return;
-    if (pending) plans.delete(pending.requestId);
-    if (plans.size >= 64) plans.delete(plans.keys().next().value);
-    const requestId = (player.conn.lastPitchRequest || 0) + 1;
-    player.conn.lastPitchRequest = requestId;
+    // Identical retries share one plan. The first valid reply consumes it.
+    if (!pending && plans.size >= 64) plans.delete(plans.keys().next().value);
+    const requestId = pending?.requestId ?? ((player.conn.lastPitchRequest || 0) + 1);
+    if (!pending) player.conn.lastPitchRequest = requestId;
     plans.set(requestId, {requestId,beat,targetEndUs,count,threshold,measureBoost,recovery,snapped:snapped === true});
     player.conn.sendJson({type:msg.type, protocol:protocolVersion, playerId,slot,count,beat,
       requestId,threshold,measureBoost,targetEndUs,...(snapped === true ? {snapped} : {})});

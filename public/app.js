@@ -5842,6 +5842,11 @@ async function handleMessage(message) {
   if (message.type === 'client.joined') {
     state.partySeats?.reset();
     const recoveredTransport = Boolean(state.relayRecovering);
+    const resumePitch = recoveredTransport && state.roomId === message.roomId &&
+      state.playerId === message.playerId && state.slot === message.slot &&
+      state.pitchRecoveryV1 === Boolean(message.pitchRecoveryV1) &&
+      state.pitchDebugV1 === Boolean(message.pitchDebugV1) &&
+      state.rawPcmV1 === Boolean(message.rawPcmV1);
     cancelRelayRecovery();
     if (state.roomId !== message.roomId) {
       state.partyAudience?.reset();
@@ -5904,7 +5909,7 @@ async function handleMessage(message) {
     }
     startClientHeartbeat();
     send({ type: 'client.ready' });
-    if (state.audioInput) configurePitchWorker();
+    if (state.audioInput) configurePitchWorker(resumePitch);
     ensureCachedAvatarOnServer();
     sendClockPing();
     persistSettings();
@@ -6914,7 +6919,12 @@ function stopPitchWorker() {
   state.pitchSlot = null;
 }
 
-function configurePitchWorker() {
+function configurePitchWorker(resume = false) {
+  if (resume && state.pitchWorker && state.pitchSlot === state.slot && nativeAudioActive()) {
+    // Relay request IDs are connection-local. Discard plans, retain captured samples.
+    resetPitchPlans();
+    if (sendRelay({type:'audio.pitch.debug', enabled:true, recovery:state.pitchRecoveryV1, compare:pitchDebug})) return;
+  }
   if (state.pitchWorker) stopPitchWorker();
   state.pitchSlot = state.slot;
   if (!pitchDebug && !state.pitchRecoveryV1) return;

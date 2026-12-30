@@ -135,6 +135,8 @@ test('pitch-only scoring accepts one reply per authorized request and binds the 
   generation.host(host, {...plan,recovery:30});
   const request = phone.received(plan.type)[0];
   assert.equal(request.recovery,undefined);
+  generation.host(host, {...plan,recovery:30});
+  assert.equal(phone.received(plan.type)[1].requestId,request.requestId);
   const reply = {type:'audio.pitch.prepared',protocol:1,requestId:request.requestId,beat:15,
     targetEndUs:900001,captureEpoch:2,endSample:8000,gate:2,valid:true,toneAbs:33,
     recoverableTone:-1,peak:21000,aboveHalf:true,hash:415,tail:2500,recovery:19};

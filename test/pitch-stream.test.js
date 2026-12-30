@@ -167,6 +167,13 @@ test('ordinary microphones start phone pitch without opting into audio compariso
     if (old) assert.ok(old.closed);
     assert.equal(sent.at(-1).compare,false);
     assert.equal(sent.at(-1).recovery,true);
+    const retained = state.pitchWorker;
+    const before = sent.length;
+    ctx.configurePitchWorker(true);
+    assert.equal(state.pitchWorker,retained);
+    assert.ok(!retained.closed);
+    assert.equal(sent.length,before + 1);
+    assert.equal(sent.at(-1).enabled,true);
   }
 });
 
