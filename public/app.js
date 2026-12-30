@@ -6768,7 +6768,7 @@ async function startMic() {
       await audioContext.audioWorklet.addModule('/pcm-worklet.js?v=6');
       if (state.audioContext !== audioContext) return;
       const captureClock = new CaptureClock();
-      let workletEpoch, streamEpoch;
+      let workletEpoch, streamEpoch, pitchAnchor;
       state.pcmWorklet = new AudioWorkletNode(audioContext, 'usce-pcm',
         { processorOptions: { reportCaptureTime: true, ...pcmPosition } });
       state.pcmWorklet.port.onmessage = event => {
@@ -6782,12 +6782,13 @@ async function startMic() {
           pcmPosition.sampleOffset = (header.getUint32(16, true) + header.getUint32(12, true)) >>> 0;
         }
         let stamp, clientEndMs;
-        if (state.captureTimestampsV1 && state.clock.synced &&
+        if (state.captureTimestampsV1 &&
             Number.isFinite(frame.captureEndSeconds)) {
           if (workletEpoch !== frame.captureEpoch) {
             workletEpoch = frame.captureEpoch;
             captureEpoch = (captureEpoch % 0xffffffff) + 1;
             streamEpoch = captureEpoch;
+            pitchAnchor = null;
             captureClock.reset();
           }
           const before = performance.now();
@@ -6795,12 +6796,17 @@ async function startMic() {
           const after = performance.now();
           captureClock.observe(audioMs, before, after);
           clientEndMs = captureClock.renderTimeNearRead(frame.captureEndSeconds * 1000, audioMs, before, after);
-          if (state.rawPcmV1 && clientEndMs !== null) {
+          if (state.rawPcmV1 && state.clock.synced && clientEndMs !== null) {
             const captureEndHostUs = hostClockEstimateUs(clientEndMs * 1000);
             if (Number.isSafeInteger(captureEndHostUs) && captureEndHostUs > 0)
               stamp = { captureEndHostUs, captureEpoch: streamEpoch,
                 micGate: classifyMicPacket(frame.peak, captureEndHostUs) };
           }
+        }
+        if (singing && stamp) {
+          pitchAnchor = {worker:state.pitchWorker, seconds:frame.captureEndSeconds, endUs:stamp.captureEndHostUs};
+        } else if (singing && state.rawPcmV1 && state.captureTimestampsV1) {
+          stamp = localPitchStamp(pitchAnchor, streamEpoch, frame);
         }
         submitMicPacket(packet, stamp);
         if (state.rawPcmV1) micGestures.packet(packet);
@@ -6853,6 +6859,17 @@ async function startMic() {
 const pitchUiUpdateMs = 100;
 const pitchDebug = viewQuery.get('pitchDebug') === '1';
 
+// Bridge a short clock resync using the same microphone's audio timeline.
+// Never send these estimated timestamps or samples over the network.
+function localPitchStamp(anchor, epoch, frame) {
+  if (!anchor || anchor.worker !== state.pitchWorker) return;
+  const delta = Math.round((frame.captureEndSeconds - anchor.seconds) * 1e6);
+  if (!(delta > 0 && delta <= 5000000)) return;
+  const captureEndHostUs = anchor.endUs + delta;
+  return {captureEpoch:epoch, captureEndHostUs, localOnly:true,
+    micGate:classifyMicPacket(frame.peak, captureEndHostUs)};
+}
+
 function submitMicPacket(packet, stamp) {
   const kind = new DataView(packet).getUint32(0, true);
   // UAC1 contains only generated calibration samples. UAP1 stays local
@@ -6860,7 +6877,7 @@ function submitMicPacket(packet, stamp) {
   if (kind === 0x31434155) return state.pcmSender?.submit(packet, undefined, directClockReady());
   if (kind !== 0x31504155 || !stamp || !state.pitchWorker) return;
   const {captureEpoch,captureEndHostUs,micGate} = stamp;
-  if (pitchDebug) state.pcmSender?.submit(packet, stamp);
+  if (pitchDebug && !stamp.localOnly) state.pcmSender?.submit(packet, stamp);
   state.pitchWorker.postMessage({packet,captureEpoch,captureEndHostUs,gate:micGate});
 }
 
