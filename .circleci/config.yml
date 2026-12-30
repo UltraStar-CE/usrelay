@@ -1,0 +1,24 @@
+version: 2.1
+parameters:
+  run_mac:
+    type: boolean
+    default: false
+jobs:
+  mac:
+    macos:
+      xcode: "16.4.0"
+    resource_class: m4pro.medium
+    steps:
+      - checkout
+      - run:
+          name: Run relay and phone regressions on Node 22
+          command: |
+            set -eo pipefail
+            source "$HOME/.nvm/nvm.sh"
+            nvm install 22
+            npm test
+workflows:
+  mac-fallback:
+    when: << pipeline.parameters.run_mac >>
+    jobs:
+      - mac
